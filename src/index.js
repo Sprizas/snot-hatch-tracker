@@ -6,6 +6,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // Database health check
     if (url.pathname === "/health") {
       const members = await env.DB
         .prepare("SELECT COUNT(*) AS count FROM members")
@@ -23,6 +24,52 @@ export default {
       });
     }
 
+    // Dashboard data API
+    if (url.pathname === "/api/data") {
+      try {
+        const [members, hatches] = await Promise.all([
+          env.DB.prepare(`
+            SELECT user_id, username, display_name
+            FROM members
+            ORDER BY username
+          `).all(),
+
+          env.DB.prepare(`
+            SELECT
+              id, user_id, username, display_name,
+              pet, pretty, rarity, serial, source,
+              chance, hatched_at, raw_json
+            FROM hatches
+            ORDER BY hatched_at DESC
+            LIMIT 10000
+          `).all()
+        ]);
+
+        return json({
+          ok: true,
+          members: members.results || [],
+          hatches: (hatches.results || []).map(h => {
+            let raw = {};
+
+            try {
+              raw = JSON.parse(h.raw_json || "{}");
+            } catch {}
+
+            return {
+              ...h,
+              raw
+            };
+          })
+        });
+      } catch (error) {
+        return json({
+          ok: false,
+          error: error.message
+        }, 500);
+      }
+    }
+
+    // Manual sync
     if (url.pathname === "/sync" && request.method === "POST") {
       if (
         !env.ADMIN_TOKEN ||
@@ -33,13 +80,21 @@ export default {
       }
 
       try {
-        return json({ ok: true, ...(await collect(env)) });
+        return json({
+          ok: true,
+          ...(await collect(env))
+        });
       } catch (error) {
         return json({
           ok: false,
           error: error.message
         }, 500);
       }
+    }
+
+    // Serve dashboard files when static assets are configured
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
     }
 
     return json({
@@ -54,6 +109,7 @@ export default {
   }
 };
 
+// Collect clan members and their hatches
 async function collect(env) {
   const clanResponse = await fetch(
     `${API_BASE}?r=clan&id=${CLAN_ID}`
@@ -92,6 +148,7 @@ async function collect(env) {
 
     try {
       const hatchUrl = new URL(API_BASE);
+
       hatchUrl.searchParams.set("r", "hatches");
       hatchUrl.searchParams.set("limit", "60");
       hatchUrl.searchParams.set("kind", "pets");
@@ -160,6 +217,7 @@ async function collect(env) {
   };
 }
 
+// JSON response helper
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
