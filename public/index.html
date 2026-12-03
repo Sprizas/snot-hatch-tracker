@@ -263,9 +263,12 @@ function specialPull(h){
 
 function formatOdds(h){
   const n=oddsOf(h);
-  if(!n)return "—";
-  if(n<1)return "1 in "+Math.round(1/n).toLocaleString();
-  return String(n);
+  if(!Number.isFinite(n)||n<=0)return "—";
+
+  // pchance values such as 0.3 represent 0.3% (1 in 333).
+  // Very small decimals such as 0.003 are already probabilities.
+  const probability=n<1?(n>=0.01?n/100:n):1/n;
+  return "1 in "+Math.round(1/probability).toLocaleString();
 }
 
 function petImage(h,small=false){
@@ -318,7 +321,9 @@ function stat(label,value){
 function rarityProbability(h){
   const n=oddsOf(h);
   if(!Number.isFinite(n)||n<=0)return Infinity;
-  return n<1?n:1/n;
+
+  // Keep rarity sorting consistent with the displayed odds.
+  return n<1?(n>=0.01?n/100:n):1/n;
 }
 
 /* Group identical pet variants, then select the six rarest unique pets. */
