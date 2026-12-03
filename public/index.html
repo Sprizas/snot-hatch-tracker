@@ -78,6 +78,10 @@ button:disabled{opacity:.5;cursor:wait}
   border-radius:9px;background:#11162a
 }
 .pet-image.small{width:44px;height:44px}
+.pet-placeholder{
+  display:grid;place-items:center;color:var(--muted);
+  font-size:10px;text-align:center;
+}
 .hidden{display:none!important}
 .notice{
   padding:12px;border:1px solid var(--border);border-radius:10px;
@@ -178,6 +182,7 @@ button:disabled{opacity:.5;cursor:wait}
 <script>
 let data={members:[],hatches:[]};
 let selectedMember=null;
+const thumbnailCache={};
 
 const $=id=>document.getElementById(id);
 
@@ -222,25 +227,78 @@ function rarityOf(h){
   return String(h.rarity||h.raw?.rarity||"").toLowerCase();
 }
 
-/* Convert the numeric Roblox asset ID into a thumbnail URL. */
-function imageURL(h){
+/* Use the numeric icon ID to request an official Roblox thumbnail. */
+function petImage(h,small=false){
   const id=h.raw?.icon||h.icon;
+  const size=small?"small":"";
 
-  if(!id||!/^\d+$/.test(String(id)))return "";
+  if(!id||!/^\d+$/.test(String(id))){
+    return `<div class="pet-image pet-placeholder ${size}">No image</div>`;
+  }
 
-  return `https://www.roblox.com/asset-thumbnail/image?assetId=${id}&width=150&height=150&format=png`;
+  return `<img
+    class="pet-image ${size}"
+    data-asset-id="${escapeHTML(id)}"
+    alt="${escapeHTML(nameOf(h))}"
+    loading="lazy"
+    crossorigin="anonymous"
+    style="object-fit:contain"
+  >`;
 }
 
-function petImage(h,small=false){
-  const src=imageURL(h);
-  if(!src)return `<div class="pet-image ${small?"small":""}"></div>`;
+/* Resolve Roblox asset IDs into actual thumbnail image URLs. */
+async function resolvePetImages(){
+  const images=[...document.querySelectorAll("img[data-asset-id]")];
 
-  return `<img class="pet-image ${small?"small":""}"
-    src="${escapeHTML(src)}"
-    crossorigin="anonymous"
-    loading="lazy"
-    alt="${escapeHTML(nameOf(h))}"
-    onerror="this.style.visibility='hidden'">`;
+  await Promise.all(images.map(async img=>{
+    const id=img.dataset.assetId;
+    if(!id||!img.isConnected)return;
+
+    if(!thumbnailCache[id]){
+      thumbnailCache[id]=(async()=>{
+        const url=new URL("https://thumbnails.roblox.com/v1/assets");
+        url.searchParams.set("assetIds",id);
+        url.searchParams.set("returnPolicy","PlaceHolder");
+        url.searchParams.set("size","150x150");
+        url.searchParams.set("format","Png");
+        url.searchParams.set("isCircular","false");
+
+        const response=await fetch(url.toString());
+        if(!response.ok){
+          throw new Error("Roblox thumbnail request failed: "+response.status);
+        }
+
+        const result=await response.json();
+        const item=result.data?.[0];
+
+        if(item?.state!=="Completed"||!item.imageUrl){
+          throw new Error("Roblox thumbnail unavailable for asset "+id);
+        }
+
+        return item.imageUrl;
+      })().catch(error=>{
+        console.warn("Pet image could not be loaded:",id,error);
+        return "";
+      });
+    }
+
+    const imageUrl=await thumbnailCache[id];
+
+    if(imageUrl&&img.isConnected){
+      img.src=imageUrl;
+      img.onerror=()=>{
+        img.replaceWith(Object.assign(document.createElement("div"),{
+          className:"pet-image pet-placeholder",
+          textContent:"Image unavailable"
+        }));
+      };
+    }else if(img.isConnected){
+      img.replaceWith(Object.assign(document.createElement("div"),{
+        className:"pet-image pet-placeholder",
+        textContent:"Image unavailable"
+      }));
+    }
+  }));
 }
 
 function getStats(hatches){
@@ -379,6 +437,8 @@ function renderClan(){
         .map(h=>pullCard(h,h.display_name||h.username)).join("")
         ||'<div class="muted">No special pulls found.</div>'}
     </div>`;
+
+  resolvePetImages();
 }
 
 function memberHatches(member){
@@ -439,6 +499,8 @@ function renderMember(){
   $("memberExport").innerHTML=member
     ?memberRecapHTML(member)
     :'<div class="notice">Choose a member to see their recap.</div>';
+
+  resolvePetImages();
 }
 
 function searchMembers(){
@@ -475,6 +537,8 @@ function renderSearchMember(){
   $("searchExport").innerHTML=selectedMember
     ?memberRecapHTML(selectedMember)
     :'<div class="notice">Search for a clan member and press View.</div>';
+
+  resolvePetImages();
 }
 
 async function exportPNG(elementId,fileName,button){
@@ -496,6 +560,17 @@ async function exportPNG(elementId,fileName,button){
   }
 
   try{
+    await resolvePetImages();
+
+    const images=[...element.querySelectorAll("img")];
+    await Promise.all(images.map(img=>{
+      if(img.complete)return Promise.resolve();
+      return new Promise(resolve=>{
+        img.onload=resolve;
+        img.onerror=resolve;
+      });
+    }));
+
     const canvas=await html2canvas(element,{
       backgroundColor:"#090b16",
       scale:2,
@@ -510,7 +585,7 @@ async function exportPNG(elementId,fileName,button){
     link.click();
   }catch(error){
     console.error(error);
-    alert("PNG export failed. Some pet images may block image export.");
+    alert("PNG export failed. Check whether the pet images have loaded.");
   }finally{
     if(button){
       button.disabled=false;
