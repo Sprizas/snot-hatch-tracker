@@ -317,7 +317,7 @@ function text(ctx,value,x,y,size=24,color="#fff",weight="normal"){
 function fitText(ctx,value,x,y,maxWidth,size=24,color="#fff",weight="bold"){
   let str=String(value??"—"),font=size;
   ctx.font=`${weight} ${font}px Arial`;
-  while(ctx.measureText(str).width>maxWidth&&font>14){
+  while(ctx.measureText(str).width>maxWidth&&font>16){
     font-=1;ctx.font=`${weight} ${font}px Arial`;
   }
   ctx.fillStyle=color;ctx.fillText(str,x,y);
@@ -339,34 +339,38 @@ async function drawInfographic(kind,member,hatches){
   const ctx=canvas.getContext("2d");
   const s=getStats(hatches);
   const accent=accentFor(s.rarest);
+
   const bg=ctx.createLinearGradient(0,0,W,H);
-  bg.addColorStop(0,"#17101d");bg.addColorStop(.52,"#20152b");bg.addColorStop(1,"#111322");
+  bg.addColorStop(0,"#17101d");
+  bg.addColorStop(.52,"#20152b");
+  bg.addColorStop(1,"#111322");
   ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+
   const glow=ctx.createRadialGradient(180,60,10,180,60,850);
-  glow.addColorStop(0,accent+"55");glow.addColorStop(1,"#17101d00");
+  glow.addColorStop(0,accent+"55");
+  glow.addColorStop(1,"#17101d00");
   ctx.fillStyle=glow;ctx.fillRect(0,0,W,H);
 
-  rounded(ctx,65,55,1790,970,34,"#171421dd","#ffffff20");
+  rounded(ctx,35,30,1850,1020,30,"#171421ee","#ffffff25");
 
   let avatar=null;
   if(member)avatar=await loadImage(`/api/avatar?userId=${encodeURIComponent(member.user_id)}`);
   if(avatar){
-    ctx.save();ctx.beginPath();ctx.arc(125,130,43,0,Math.PI*2);ctx.clip();
-    ctx.drawImage(avatar,82,87,86,86);ctx.restore();
+    ctx.save();ctx.beginPath();ctx.arc(112,115,48,0,Math.PI*2);ctx.clip();
+    ctx.drawImage(avatar,64,67,96,96);ctx.restore();
   }else{
-    rounded(ctx,82,87,86,86,24,accent);
-    text(ctx,member?(member.display_name||member.username).slice(0,1).toUpperCase():"S",108,145,42);
+    rounded(ctx,64,67,96,96,24,accent);
+    text(ctx,member?(member.display_name||member.username).slice(0,1).toUpperCase():"S",96,132,48);
   }
 
-  text(ctx,"SNOT HATCH TRACKER",190,116,22,"#c9bbd5","bold");
-  fitText(ctx,member?(member.display_name||member.username):"PIETSNOT CLAN RECAP",190,160,900,42);
-  text(ctx,member?"@"+member.username:"CLAN-WIDE HATCH STATISTICS",190,195,18,"#b9adc7");
-  text(ctx,dateRangeLabel(),1450,125,21,"#e8d9f5","bold");
-  text(ctx,"PETS UNIVERSE",1450,158,15,"#a99bb8");
+  text(ctx,"SNOT HATCH TRACKER",185,91,22,"#c9bbd5","bold");
+  fitText(ctx,member?(member.display_name||member.username):"PIETSNOT CLAN RECAP",185,145,950,48);
+  text(ctx,member?"@"+member.username:"CLAN-WIDE HATCH STATISTICS",185,180,19,"#b9adc7");
+  text(ctx,dateRangeLabel(),1430,105,24,"#e8d9f5","bold");
+  text(ctx,"PETS UNIVERSE",1430,143,17,"#a99bb8");
 
-  const headline=kind==="member"?`${s.specials.length} Rare Hatches`:`${s.specials.length} Rare Hatches`;
-  text(ctx,headline,90,280,58,"#fff","bold");
-  text(ctx,"HATCH RECAP",92,316,16,accent,"bold");
+  text(ctx,`${s.specials.length.toLocaleString()} RARE HATCHES`,70,245,48,"#fff","bold");
+  text(ctx,"HATCH RECAP",73,278,17,accent,"bold");
 
   const labels=[
     ["SECRETS",s.secrets.toLocaleString()],
@@ -376,46 +380,61 @@ async function drawInfographic(kind,member,hatches){
     ["BEST LUCK",s.luckiest?String(luckOf(s.luckiest)):"—"],
     ["TOTAL EGGS",s.total.toLocaleString()]
   ];
-  const sx=90,sy=350,sw=278,sh=112,gap=18;
+
+  const sx=70,sy=305,sw=570,sh=105,gapX=20,gapY=14;
   labels.forEach((item,i)=>{
-    const x=sx+i*(sw+gap);
-    rounded(ctx,x,sy,sw,sh,18,"#292137","#ffffff20");
-    ctx.fillStyle=accent;ctx.fillRect(x+18,sy+18,5,sh-36);
-    text(ctx,item[0],x+36,sy+38,15,"#bcaec9","bold");
-    fitText(ctx,item[1],x+36,sy+79,sw-55,25,"#fff");
+    const col=i%3,row=Math.floor(i/3);
+    const x=sx+col*(sw+gapX),y=sy+row*(sh+gapY);
+    rounded(ctx,x,y,sw,sh,17,"#292137","#ffffff25");
+    rounded(ctx,x+17,y+18,5,sh-36,3,accent);
+    text(ctx,item[0],x+40,y+35,17,"#c6b8d2","bold");
+    fitText(ctx,item[1],x+40,y+81,sw-75,34,"#fff");
   });
 
-  text(ctx,"SPECIAL PULLS",90,525,23,"#fff","bold");
+  text(ctx,"SPECIAL PULLS",70,565,25,"#fff","bold");
+  text(ctx,"NOTABLE HATCHES",280,565,16,accent,"bold");
+
   const groups=groupedSpecials(hatches).slice(0,6);
-  const cardW=550,cardH=165,startX=90,startY=550,cardGap=18;
+  const cardW=570,cardH=165,startX=70,startY=585,cardGapX=20,cardGapY=16;
+
   for(let i=0;i<6;i++){
     const col=i%3,row=Math.floor(i/3);
-    const x=startX+col*(cardW+cardGap),y=startY+row*(cardH+18);
+    const x=startX+col*(cardW+cardGapX);
+    const y=startY+row*(cardH+cardGapY);
     const g=groups[i];
-    rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff20");
-    if(!g){text(ctx,"No additional special pulls",x+25,y+55,19,"#a99bb8");continue}
+
+    rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff25");
+    if(!g){
+      text(ctx,"No additional special pulls",x+28,y+85,20,"#a99bb8");
+      continue;
+    }
+
     const cardAccent=accentFor(g.hatch);
-    ctx.save();ctx.shadowColor=cardAccent;ctx.shadowBlur=18;
-    rounded(ctx,x,y,cardW,cardH,18,"#292137",cardAccent+"88");ctx.restore();
+    ctx.save();ctx.shadowColor=cardAccent;ctx.shadowBlur=15;
+    rounded(ctx,x,y,cardW,cardH,18,"#292137",cardAccent+"99");
+    ctx.restore();
+
     const id=g.hatch.raw?.icon||g.hatch.icon;
     const img=id?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`):null;
-    if(img)ctx.drawImage(img,x+18,y+28,105,105);
-    else rounded(ctx,x+18,y+28,105,105,14,"#171321");
-    fitText(ctx,g.name,x+140,y+42,cardW-165,25,"#fff");
-    text(ctx,g.variant||"SPECIAL",x+140,y+72,15,cardAccent,"bold");
-    text(ctx,`Quantity: ${g.count}`,x+140,y+101,17,"#e8dff0");
+    if(img)ctx.drawImage(img,x+20,y+25,118,118);
+    else rounded(ctx,x+20,y+25,118,118,14,"#171321");
+
+    fitText(ctx,g.name,x+160,y+39,cardW-185,28,"#fff");
+    fitText(ctx,g.variant||"SPECIAL",x+160,y+68,cardW-185,17,cardAccent);
+    text(ctx,`Quantity: ${g.count}`,x+160,y+101,19,"#e8dff0");
     const serials=g.serials.slice(0,5).map(n=>"#"+n).join(", ")||"Unavailable";
-    fitText(ctx,"Serials: "+serials,x+140,y+128,cardW-165,15,"#b9adc7","normal");
+    fitText(ctx,"Serials: "+serials,x+160,y+131,cardW-185,16,"#b9adc7","normal");
     const value=g.values.length?g.values.reduce((a,b)=>a+b,0).toLocaleString():"Unavailable";
-    text(ctx,"Value: "+value,x+140,y+151,14,"#b9adc7");
+    text(ctx,"Value: "+value,x+160,y+153,14,"#b9adc7");
   }
 
-  rounded(ctx,90,930,1740,65,16,"#211a2d","#ffffff20");
+  rounded(ctx,70,960,1760,65,16,"#211a2d","#ffffff25");
   const haul=topPets(hatches);
-  text(ctx,"TOP HAUL",115,970,17,accent,"bold");
-  text(ctx,haul[0]?`${haul[0].name} ×${haul[0].count}`:"—",300,970,19,"#fff","bold");
-  text(ctx,haul[1]?`${haul[1].name} ×${haul[1].count}`:"—",900,970,19,"#fff","bold");
-  text(ctx,"SNOT HATCH TRACKER",1510,970,17,"#c9bbd5","bold");
+  text(ctx,"TOP HAUL",95,1002,19,accent,"bold");
+  fitText(ctx,haul[0]?`${haul[0].name} ×${haul[0].count}`:"—",290,1002,480,22,"#fff");
+  fitText(ctx,haul[1]?`${haul[1].name} ×${haul[1].count}`:"—",850,1002,480,22,"#fff");
+  text(ctx,"SNOT HATCH TRACKER",1500,1002,18,"#c9bbd5","bold");
+
   return canvas;
 }
 async function exportPNG(kind,button){
