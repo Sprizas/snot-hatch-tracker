@@ -40,7 +40,7 @@ h1{font-size:26px;margin:0}
 h2{font-size:19px;margin:0 0 15px}
 .subtitle,.muted{color:var(--muted);font-size:13px}
 .subtitle{margin-top:5px}
-.controls,.search-row,.export-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.controls,.export-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 input,select,button{
   padding:11px 12px;border-radius:9px;border:1px solid var(--border);
   background:var(--inner);color:var(--text);font-size:14px;max-width:100%
@@ -88,12 +88,6 @@ button:disabled{opacity:.5;cursor:wait}
   color:var(--muted);font-size:13px;margin:10px 0
 }
 .member-select{width:100%;max-width:420px}
-.member-result{
-  display:flex;justify-content:space-between;align-items:center;
-  gap:10px;background:var(--inner);border:1px solid var(--border);
-  border-radius:10px;padding:12px;margin:8px 0
-}
-.member-result button{background:var(--accent);border:0}
 .pull-info{min-width:0;flex:1}
 .pull-info strong{display:block;overflow-wrap:anywhere}
 .pill{
@@ -134,7 +128,6 @@ button:disabled{opacity:.5;cursor:wait}
 <div class="tabs">
   <button class="tab active" onclick="showTab('clan',this)">Clan recap</button>
   <button class="tab" onclick="showTab('members',this)">Members</button>
-  <button class="tab" onclick="showTab('search',this)">Search member</button>
 </div>
 
 <div id="status" class="muted">Loading hatch data...</div>
@@ -159,29 +152,10 @@ button:disabled{opacity:.5;cursor:wait}
   <div id="memberExport"></div>
 </section>
 
-<section id="search" class="hidden">
-  <div class="panel">
-    <h2>Search SNOT members</h2>
-    <div class="search-row">
-      <input id="memberQuery" placeholder="Search clan username..."
-        style="flex:1;min-width:180px" oninput="searchMembers()">
-    </div>
-    <div class="muted" style="margin-top:10px">
-      Search only includes members of PIETSNOT.
-    </div>
-    <div id="memberResults"></div>
-  </div>
-  <div class="export-row">
-    <button class="primary" onclick="exportPNG('searchExport','SNOT-player-hatches',this)">Save member PNG</button>
-  </div>
-  <div id="searchExport"></div>
-</section>
-
 </main>
 
 <script>
 let data={members:[],hatches:[]};
-let selectedMember=null;
 const thumbnailCache={};
 
 const $=id=>document.getElementById(id);
@@ -193,7 +167,7 @@ function escapeHTML(value){
 }
 
 function showTab(name,button){
-  ["clan","members","search"].forEach(id=>{
+  ["clan","members"].forEach(id=>{
     $(id).classList.toggle("hidden",id!==name);
   });
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
@@ -205,7 +179,6 @@ function resetDates(){
   $("endDate").value="";
   renderClan();
   renderMember();
-  if(selectedMember)renderSearchMember();
 }
 
 function filtered(hatches){
@@ -227,7 +200,7 @@ function rarityOf(h){
   return String(h.rarity||h.raw?.rarity||"").toLowerCase();
 }
 
-/* Pet images now load through the Cloudflare Worker proxy. */
+/* Pet images load through the Cloudflare Worker proxy. */
 function petImage(h,small=false){
   const id=h.raw?.icon||h.icon;
   const size=small?"small":"";
@@ -246,7 +219,6 @@ function petImage(h,small=false){
   >`;
 }
 
-/* Fetch images from our own Worker instead of Roblox directly. */
 async function resolvePetImages(){
   const images=[...document.querySelectorAll("img[data-asset-id]")];
 
@@ -258,12 +230,10 @@ async function resolvePetImages(){
       thumbnailCache[id]=`/api/pet-image?assetId=${encodeURIComponent(id)}`;
     }
 
-    const imageUrl=thumbnailCache[id];
-
     if(img.dataset.loaded==="true")return;
 
     img.dataset.loaded="true";
-    img.src=imageUrl;
+    img.src=thumbnailCache[id];
 
     img.onerror=()=>{
       img.replaceWith(Object.assign(document.createElement("div"),{
@@ -476,44 +446,6 @@ function renderMember(){
   resolvePetImages();
 }
 
-function searchMembers(){
-  const query=$("memberQuery").value.trim().toLowerCase();
-
-  const matches=data.members.filter(m=>
-    String(m.username||"").toLowerCase().includes(query)||
-    String(m.display_name||"").toLowerCase().includes(query)
-  );
-
-  $("memberResults").innerHTML=matches.length
-    ?matches.map(m=>`
-      <div class="member-result">
-        <div>
-          <strong>${escapeHTML(m.display_name||m.username)}</strong>
-          <div class="muted">
-            @${escapeHTML(m.username)} · ${memberHatches(m).length} collected hatches
-          </div>
-        </div>
-        <button onclick="selectSearchMember('${escapeHTML(m.user_id)}')">View</button>
-      </div>
-    `).join("")
-    :'<div class="notice">No matching SNOT clan members found.</div>';
-}
-
-function selectSearchMember(id){
-  selectedMember=data.members.find(
-    m=>String(m.user_id)===String(id)
-  );
-  renderSearchMember();
-}
-
-function renderSearchMember(){
-  $("searchExport").innerHTML=selectedMember
-    ?memberRecapHTML(selectedMember)
-    :'<div class="notice">Search for a clan member and press View.</div>';
-
-  resolvePetImages();
-}
-
 async function exportPNG(elementId,fileName,button){
   const element=$(elementId);
 
@@ -594,9 +526,7 @@ async function loadData(){
       `).join("");
 
     renderClan();
-    searchMembers();
     renderMember();
-    renderSearchMember();
 
   }catch(error){
     $("status").textContent="Could not load tracker data: "+error.message;
