@@ -1,0 +1,170 @@
+
+const CLAN_ID = "c1iikx0cgf14";
+const API_BASE = "https://petsuniverse.org/api/public.php";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health") {
+      const members = await env.DB
+        .prepare("SELECT COUNT(*) AS count FROM members")
+        .first();
+
+      const hatches = await env.DB
+        .prepare("SELECT COUNT(*) AS count FROM hatches")
+        .first();
+
+      return json({
+        ok: true,
+        service: "snot-hatch-tracker",
+        members: members.count,
+        hatches: hatches.count
+      });
+    }
+
+    if (url.pathname === "/sync" && request.method === "POST") {
+      if (
+        !env.ADMIN_TOKEN ||
+        request.headers.get("Authorization") !==
+          `Bearer ${env.ADMIN_TOKEN}`
+      ) {
+        return json({ ok: false, error: "Unauthorized" }, 401);
+      }
+
+      try {
+        return json({ ok: true, ...(await collect(env)) });
+      } catch (error) {
+        return json({
+          ok: false,
+          error: error.message
+        }, 500);
+      }
+    }
+
+    return json({
+      ok: true,
+      service: "snot-hatch-tracker",
+      message: "Scheduled collection is active."
+    });
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(collect(env));
+  }
+};
+
+async function collect(env) {
+  const clanResponse = await fetch(
+    `${API_BASE}?r=clan&id=${CLAN_ID}`
+  );
+
+  if (!clanResponse.ok) {
+    throw new Error("Clan API request failed");
+  }
+
+  const clanData = await clanResponse.json();
+
+  if (!clanData.ok || !Array.isArray(clanData.clan.members)) {
+    throw new Error("Unexpected clan API response");
+  }
+
+  let savedHatches = 0;
+  const failedMembers = [];
+
+  for (const member of clanData.clan.members) {
+    const username = member.n;
+    const userId = String(member.u);
+
+    if (!username || !userId) continue;
+
+    await env.DB.prepare(`
+      INSERT INTO members (user_id, username, display_name)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        username = excluded.username,
+        display_name = excluded.display_name
+    `).bind(
+      userId,
+      username,
+      member.d || username
+    ).run();
+
+    try {
+      const hatchUrl = new URL(API_BASE);
+      hatchUrl.searchParams.set("r", "hatches");
+      hatchUrl.searchParams.set("limit", "60");
+      hatchUrl.searchParams.set("kind", "pets");
+      hatchUrl.searchParams.set("q", username);
+
+      const response = await fetch(hatchUrl);
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      if (!data.ok || !Array.isArray(data.list)) {
+        throw new Error("Unexpected hatch API response");
+      }
+
+      const statements = data.list
+        .filter(h => h.id && Number.isFinite(Number(h.at)))
+        .map(h => env.DB.prepare(`
+          INSERT OR IGNORE INTO hatches (
+            id, user_id, username, display_name,
+            pet, pretty, rarity, serial, source,
+            chance, hatched_at, raw_json
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          String(h.id),
+          String(h.uid ?? member.u),
+          h.name || username,
+          h.display || member.d || username,
+          h.pet ?? null,
+          h.pretty ?? null,
+          h.rarity ?? null,
+          h.serial == null ? null : Number(h.serial),
+          h.source ?? null,
+          h.chance == null ? null : String(h.chance),
+          Number(h.at),
+          JSON.stringify(h)
+        ));
+
+      for (let i = 0; i < statements.length; i += 50) {
+        const results = await env.DB.batch(
+          statements.slice(i, i + 50)
+        );
+
+        savedHatches += results.reduce(
+          (sum, result) => sum + (result.meta?.changes || 0),
+          0
+        );
+      }
+    } catch (error) {
+      failedMembers.push({
+        username,
+        error: error.message
+      });
+    }
+  }
+
+  return {
+    clan: clanData.clan.name,
+    membersFound: clanData.clan.members.length,
+    newHatchesSaved: savedHatches,
+    failedMembers,
+    completedAt: new Date().toISOString()
+  };
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8"
+    }
+  });
+}
