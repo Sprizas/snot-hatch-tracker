@@ -6,24 +6,38 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SNOT Hatch Tracker</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
 <style>
 :root{
-  --background:#090b16;--card:#14182b;--inner:#1c2240;
-  --accent:#8b5cf6;--blue:#38bdf8;--text:#f4f3ff;
-  --muted:#9ba5c4;--border:#303653;--secret:#fbbf24;
+  --background:#090b16;
+  --card:#14182b;
+  --inner:#1c2240;
+  --accent:#8b5cf6;
+  --blue:#38bdf8;
+  --text:#f4f3ff;
+  --muted:#9ba5c4;
+  --border:#303653;
 }
 *{box-sizing:border-box}
 body{
-  margin:0;background:radial-gradient(ellipse at top,#29204b,transparent 48%),var(--background);
-  color:var(--text);font-family:Arial,sans-serif
+  margin:0;
+  background:radial-gradient(ellipse at top,#29204b,transparent 48%),var(--background);
+  color:var(--text);
+  font-family:Arial,sans-serif;
 }
 main{max-width:1100px;margin:auto;padding:24px 15px 50px}
-header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:22px}
+header{
+  display:flex;justify-content:space-between;align-items:center;
+  gap:15px;flex-wrap:wrap;margin-bottom:22px
+}
 .brand{display:flex;align-items:center;gap:12px}
-.logo{width:48px;height:48px;display:grid;place-items:center;border-radius:15px;background:linear-gradient(135deg,var(--accent),var(--blue));font-size:23px;font-weight:bold}
+.logo{
+  width:48px;height:48px;display:grid;place-items:center;
+  border-radius:15px;background:linear-gradient(135deg,var(--accent),var(--blue));
+  font-size:23px;font-weight:bold
+}
 h1{font-size:26px;margin:0}
 h2{font-size:19px;margin:0 0 15px}
-h3{margin:0 0 5px}
 .subtitle,.muted{color:var(--muted);font-size:13px}
 .subtitle{margin-top:5px}
 .controls,.search-row,.export-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -36,23 +50,52 @@ button.primary{background:var(--accent);border:0;font-weight:bold}
 button:disabled{opacity:.5;cursor:wait}
 .tabs{display:flex;gap:8px;margin:20px 0}
 .tab.active{background:var(--accent);border-color:var(--accent)}
-.panel,.member-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;margin-bottom:15px}
+.panel,.member-card{
+  background:var(--card);border:1px solid var(--border);
+  border-radius:16px;padding:18px;margin-bottom:15px
+}
 .stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
-.stat{min-width:0;padding:12px;background:var(--inner);border:1px solid var(--border);border-radius:11px}
-.stat small{display:block;color:var(--muted);font-size:10px;text-transform:uppercase}
-.stat strong{display:block;margin-top:6px;font-size:19px;overflow-wrap:anywhere}
-.section-title{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:1px;margin:20px 0 9px}
-.pull{display:flex;align-items:center;gap:12px;background:var(--inner);border-radius:11px;padding:10px;margin:8px 0;min-width:0}
-.pet-image{width:58px;height:58px;object-fit:contain;flex-shrink:0;border-radius:9px;background:#11162a}
+.stat{
+  min-width:0;padding:12px;background:var(--inner);
+  border:1px solid var(--border);border-radius:11px
+}
+.stat small{
+  display:block;color:var(--muted);font-size:10px;text-transform:uppercase
+}
+.stat strong{
+  display:block;margin-top:6px;font-size:19px;overflow-wrap:anywhere
+}
+.section-title{
+  color:var(--muted);font-size:11px;text-transform:uppercase;
+  letter-spacing:1px;margin:20px 0 9px
+}
+.pull{
+  display:flex;align-items:center;gap:12px;background:var(--inner);
+  border-radius:11px;padding:10px;margin:8px 0;min-width:0
+}
+.pet-image{
+  width:58px;height:58px;object-fit:contain;flex-shrink:0;
+  border-radius:9px;background:#11162a
+}
 .pet-image.small{width:44px;height:44px}
+.hidden{display:none!important}
+.notice{
+  padding:12px;border:1px solid var(--border);border-radius:10px;
+  color:var(--muted);font-size:13px;margin:10px 0
+}
+.member-select{width:100%;max-width:420px}
+.member-result{
+  display:flex;justify-content:space-between;align-items:center;
+  gap:10px;background:var(--inner);border:1px solid var(--border);
+  border-radius:10px;padding:12px;margin:8px 0
+}
+.member-result button{background:var(--accent);border:0}
 .pull-info{min-width:0;flex:1}
 .pull-info strong{display:block;overflow-wrap:anywhere}
-.pill{display:inline-block;background:#382953;color:#e0caff;border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px}
-.hidden{display:none!important}
-.notice{padding:12px;border:1px solid var(--border);border-radius:10px;color:var(--muted);font-size:13px;margin:10px 0}
-.member-select{width:100%;max-width:420px}
-.member-result{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--inner);border:1px solid var(--border);border-radius:10px;padding:12px;margin:8px 0}
-.member-result button{background:var(--accent);border:0}
+.pill{
+  display:inline-block;background:#382953;color:#e0caff;
+  border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px
+}
 #status{margin:12px 0}
 @media(max-width:700px){
   h1{font-size:22px}
@@ -63,8 +106,10 @@ button:disabled{opacity:.5;cursor:wait}
 }
 </style>
 </head>
+
 <body>
 <main>
+
 <header>
   <div class="brand">
     <div class="logo">S</div>
@@ -73,6 +118,7 @@ button:disabled{opacity:.5;cursor:wait}
       <div class="subtitle">PIETSNOT Clan · Hatch Statistics</div>
     </div>
   </div>
+
   <div class="controls">
     <input type="date" id="startDate" aria-label="Start date">
     <input type="date" id="endDate" aria-label="End date">
@@ -91,7 +137,7 @@ button:disabled{opacity:.5;cursor:wait}
 
 <section id="clan">
   <div class="export-row">
-    <button class="primary" onclick="exportPNG('clanExport','SNOT-clan-recap')">Save clan recap PNG</button>
+    <button class="primary" onclick="exportPNG('clanExport','SNOT-clan-recap',this)">Save clan recap PNG</button>
   </div>
   <div id="clanExport"></div>
 </section>
@@ -104,7 +150,7 @@ button:disabled{opacity:.5;cursor:wait}
     </select>
   </div>
   <div class="export-row">
-    <button class="primary" onclick="exportPNG('memberExport','SNOT-member-recap')">Save member PNG</button>
+    <button class="primary" onclick="exportPNG('memberExport','SNOT-member-recap',this)">Save member PNG</button>
   </div>
   <div id="memberExport"></div>
 </section>
@@ -113,16 +159,20 @@ button:disabled{opacity:.5;cursor:wait}
   <div class="panel">
     <h2>Search SNOT members</h2>
     <div class="search-row">
-      <input id="memberQuery" placeholder="Search clan username..." style="flex:1;min-width:180px" oninput="searchMembers()">
+      <input id="memberQuery" placeholder="Search clan username..."
+        style="flex:1;min-width:180px" oninput="searchMembers()">
     </div>
-    <div class="muted" style="margin-top:10px">Search only includes members of PIETSNOT.</div>
+    <div class="muted" style="margin-top:10px">
+      Search only includes members of PIETSNOT.
+    </div>
     <div id="memberResults"></div>
   </div>
   <div class="export-row">
-    <button class="primary" onclick="exportPNG('searchExport','SNOT-player-hatches')">Save member PNG</button>
+    <button class="primary" onclick="exportPNG('searchExport','SNOT-player-hatches',this)">Save member PNG</button>
   </div>
   <div id="searchExport"></div>
 </section>
+
 </main>
 
 <script>
@@ -158,7 +208,10 @@ function filtered(hatches){
     ?new Date($("startDate").value+"T00:00:00").getTime()/1000:0;
   const end=$("endDate").value
     ?new Date($("endDate").value+"T23:59:59").getTime()/1000:Infinity;
-  return hatches.filter(h=>Number(h.hatched_at)>=start&&Number(h.hatched_at)<=end);
+
+  return hatches.filter(h=>
+    Number(h.hatched_at)>=start&&Number(h.hatched_at)<=end
+  );
 }
 
 function nameOf(h){
@@ -169,20 +222,25 @@ function rarityOf(h){
   return String(h.rarity||h.raw?.rarity||"").toLowerCase();
 }
 
+/* Convert the numeric Roblox asset ID into a thumbnail URL. */
 function imageURL(h){
-  const value=h.raw?.icon||h.raw?.image||h.raw?.img||h.icon||"";
-  if(!value||typeof value!=="string")return "";
-  try{
-    const url=new URL(value,"https://petsuniverse.org");
-    if(!["https:","http:"].includes(url.protocol))return "";
-    return url.href;
-  }catch{return ""}
+  const id=h.raw?.icon||h.icon;
+
+  if(!id||!/^\d+$/.test(String(id)))return "";
+
+  return `https://www.roblox.com/asset-thumbnail/image?assetId=${id}&width=150&height=150&format=png`;
 }
 
 function petImage(h,small=false){
   const src=imageURL(h);
   if(!src)return `<div class="pet-image ${small?"small":""}"></div>`;
-  return `<img class="pet-image ${small?"small":""}" src="${escapeHTML(src)}" crossorigin="anonymous" loading="lazy" alt="${escapeHTML(nameOf(h))}" onerror="this.style.visibility='hidden'">`;
+
+  return `<img class="pet-image ${small?"small":""}"
+    src="${escapeHTML(src)}"
+    crossorigin="anonymous"
+    loading="lazy"
+    alt="${escapeHTML(nameOf(h))}"
+    onerror="this.style.visibility='hidden'">`;
 }
 
 function getStats(hatches){
@@ -205,34 +263,47 @@ function getStats(hatches){
 }
 
 function stat(label,value){
-  return `<div class="stat"><small>${escapeHTML(label)}</small><strong>${escapeHTML(value)}</strong></div>`;
+  return `<div class="stat">
+    <small>${escapeHTML(label)}</small>
+    <strong>${escapeHTML(value)}</strong>
+  </div>`;
 }
 
 function topPets(hatches){
   const counts={};
   const examples={};
+
   hatches.forEach(h=>{
     const name=nameOf(h);
     counts[name]=(counts[name]||0)+1;
     examples[name]=examples[name]||h;
   });
-  return Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([name,count])=>({
-    name,count,hatch:examples[name]
-  }));
+
+  return Object.entries(counts)
+    .sort((a,b)=>b[1]-a[1])
+    .slice(0,2)
+    .map(([name,count])=>({name,count,hatch:examples[name]}));
 }
 
 function specialPull(h){
-  const text=[h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation].join(" ").toLowerCase();
+  const text=[
+    h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation
+  ].join(" ").toLowerCase();
+
   return /secret|exclusive|diamond|gold/.test(text);
 }
 
 function formatDate(timestamp){
   const date=new Date(Number(timestamp)*1000);
-  return Number.isNaN(date.getTime())?"Unknown date":date.toLocaleString();
+  return Number.isNaN(date.getTime())
+    ?"Unknown date":date.toLocaleString();
 }
 
 function pullCard(h,memberLabel=""){
-  const variant=[h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation].filter(Boolean).join(" · ");
+  const variant=[
+    h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation
+  ].filter(Boolean).join(" · ");
+
   return `
     <div class="pull">
       ${petImage(h)}
@@ -251,16 +322,23 @@ function pullCard(h,memberLabel=""){
 function renderClan(){
   const hatches=filtered(data.hatches);
   const s=getStats(hatches);
-  $("status").textContent=`${hatches.length.toLocaleString()} collected hatches · ${data.members.length} clan members`;
 
-  const rarestMember=s.rarest?(s.rarest.display_name||s.rarest.username):"—";
-  const luckiestMember=s.luckiest?(s.luckiest.display_name||s.luckiest.username):"—";
+  $("status").textContent=
+    `${hatches.length.toLocaleString()} collected hatches · ${data.members.length} clan members`;
+
+  const rarestMember=s.rarest
+    ?(s.rarest.display_name||s.rarest.username):"—";
+
+  const luckiestMember=s.luckiest
+    ?(s.luckiest.display_name||s.luckiest.username):"—";
+
   const rarestOdds=s.rarest?.raw?.pchance||s.rarest?.raw?.chance||"—";
   const luck=s.luckiest?.raw?.luck||s.luckiest?.raw?.sluck||"—";
 
   $("clanExport").innerHTML=`
     <div class="panel">
       <h2>PIETSNOT · Clan recap</h2>
+
       <div class="stats">
         ${stat("Total hatches",s.total.toLocaleString())}
         ${stat("Secrets",s.secrets)}
@@ -268,28 +346,45 @@ function renderClan(){
         ${stat("Trading value","Not published")}
         ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
       </div>
-      <div class="notice">Trading value is unavailable until a verified Pets Universe trading-value source is connected.</div>
+
+      <div class="notice">
+        Trading value is unavailable until a verified Pets Universe trading-value source is connected.
+      </div>
+
       <div class="section-title">Rarest pull</div>
       ${s.rarest?pullCard(s.rarest,rarestMember):'<div class="muted">No records</div>'}
-      <div class="muted">Odds: ${escapeHTML(rarestOdds)} · Player: ${escapeHTML(rarestMember)}</div>
+      <div class="muted">
+        Odds: ${escapeHTML(rarestOdds)} · Player: ${escapeHTML(rarestMember)}
+      </div>
+
       <div class="section-title">Luckiest member</div>
       <strong>${escapeHTML(luck)}</strong>
       <span class="muted"> · ${escapeHTML(luckiestMember)}</span>
+
       <div class="section-title">Top 2 clan hauls</div>
       ${topPets(hatches).map(p=>`
         <div class="pull">
           ${petImage(p.hatch,true)}
-          <div class="pull-info"><strong>${escapeHTML(p.name)}</strong><span class="muted">×${p.count.toLocaleString()}</span></div>
-        </div>`).join("")||'<div class="muted">No records</div>'}
+          <div class="pull-info">
+            <strong>${escapeHTML(p.name)}</strong>
+            <span class="muted">×${p.count.toLocaleString()}</span>
+          </div>
+        </div>
+      `).join("")||'<div class="muted">No records</div>'}
     </div>
+
     <div class="panel">
       <h2>Clan special pulls</h2>
-      ${hatches.filter(specialPull).slice(0,100).map(h=>pullCard(h,h.display_name||h.username)).join("")||'<div class="muted">No special pulls found.</div>'}
+      ${hatches.filter(specialPull).slice(0,100)
+        .map(h=>pullCard(h,h.display_name||h.username)).join("")
+        ||'<div class="muted">No special pulls found.</div>'}
     </div>`;
 }
 
 function memberHatches(member){
-  return filtered(data.hatches.filter(h=>String(h.user_id)===String(member.user_id)));
+  return filtered(data.hatches.filter(
+    h=>String(h.user_id)===String(member.user_id)
+  ));
 }
 
 function memberRecapHTML(member){
@@ -299,7 +394,10 @@ function memberRecapHTML(member){
   return `
     <div class="member-card">
       <h2>${escapeHTML(member.display_name||member.username)}</h2>
-      <div class="muted">@${escapeHTML(member.username)} · ${mine.length} collected hatches</div>
+      <div class="muted">
+        @${escapeHTML(member.username)} · ${mine.length} collected hatches
+      </div>
+
       <div class="stats" style="margin-top:14px">
         ${stat("Total hatches",s.total.toLocaleString())}
         ${stat("Secrets",s.secrets)}
@@ -307,28 +405,45 @@ function memberRecapHTML(member){
         ${stat("Trading value","Not published")}
         ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
       </div>
-      <div class="notice">Trading value is unavailable until verified pet values can be connected.</div>
+
+      <div class="notice">
+        Trading value is unavailable until verified pet values can be connected.
+      </div>
+
       <div class="section-title">Rarest pull</div>
       ${s.rarest?pullCard(s.rarest):'<div class="muted">No records found.</div>'}
+
       <div class="section-title">Top 2 haul</div>
       ${topPets(mine).map(p=>`
         <div class="pull">
           ${petImage(p.hatch,true)}
-          <div class="pull-info"><strong>${escapeHTML(p.name)}</strong><span class="muted">×${p.count.toLocaleString()}</span></div>
-        </div>`).join("")||'<div class="muted">No records found.</div>'}
+          <div class="pull-info">
+            <strong>${escapeHTML(p.name)}</strong>
+            <span class="muted">×${p.count.toLocaleString()}</span>
+          </div>
+        </div>
+      `).join("")||'<div class="muted">No records found.</div>'}
+
       <div class="section-title">All collected hatches (${mine.length})</div>
-      ${mine.map(h=>pullCard(h)).join("")||'<div class="muted">No hatch records collected yet.</div>'}
+      ${mine.map(h=>pullCard(h)).join("")
+        ||'<div class="muted">No hatch records collected yet.</div>'}
     </div>`;
 }
 
 function renderMember(){
   const id=$("memberSelect").value;
-  const member=data.members.find(m=>String(m.user_id)===String(id));
-  $("memberExport").innerHTML=member?memberRecapHTML(member):'<div class="notice">Choose a member to see their recap.</div>';
+  const member=data.members.find(
+    m=>String(m.user_id)===String(id)
+  );
+
+  $("memberExport").innerHTML=member
+    ?memberRecapHTML(member)
+    :'<div class="notice">Choose a member to see their recap.</div>';
 }
 
 function searchMembers(){
   const query=$("memberQuery").value.trim().toLowerCase();
+
   const matches=data.members.filter(m=>
     String(m.username||"").toLowerCase().includes(query)||
     String(m.display_name||"").toLowerCase().includes(query)
@@ -339,15 +454,20 @@ function searchMembers(){
       <div class="member-result">
         <div>
           <strong>${escapeHTML(m.display_name||m.username)}</strong>
-          <div class="muted">@${escapeHTML(m.username)} · ${memberHatches(m).length} collected hatches</div>
+          <div class="muted">
+            @${escapeHTML(m.username)} · ${memberHatches(m).length} collected hatches
+          </div>
         </div>
         <button onclick="selectSearchMember('${escapeHTML(m.user_id)}')">View</button>
-      </div>`).join("")
+      </div>
+    `).join("")
     :'<div class="notice">No matching SNOT clan members found.</div>';
 }
 
 function selectSearchMember(id){
-  selectedMember=data.members.find(m=>String(m.user_id)===String(id));
+  selectedMember=data.members.find(
+    m=>String(m.user_id)===String(id)
+  );
   renderSearchMember();
 }
 
@@ -357,19 +477,23 @@ function renderSearchMember(){
     :'<div class="notice">Search for a clan member and press View.</div>';
 }
 
-async function exportPNG(elementId,fileName){
+async function exportPNG(elementId,fileName,button){
   const element=$(elementId);
+
   if(!element||!element.innerHTML.trim()){
     alert("Nothing to export yet.");
     return;
   }
+
   if(typeof html2canvas==="undefined"){
     alert("PNG export library could not load. Check your internet connection.");
     return;
   }
 
-  const button=event?.currentTarget;
-  if(button){button.disabled=true;button.textContent="Preparing PNG...";}
+  if(button){
+    button.disabled=true;
+    button.textContent="Preparing PNG...";
+  }
 
   try{
     const canvas=await html2canvas(element,{
@@ -388,7 +512,10 @@ async function exportPNG(elementId,fileName){
     console.error(error);
     alert("PNG export failed. Some pet images may block image export.");
   }finally{
-    if(button){button.disabled=false;button.textContent="Save PNG";}
+    if(button){
+      button.disabled=false;
+      button.textContent="Save PNG";
+    }
   }
 }
 
@@ -396,10 +523,12 @@ async function loadData(){
   try{
     const response=await fetch("/api/data",{cache:"no-store"});
     if(!response.ok)throw new Error("HTTP "+response.status);
+
     const result=await response.json();
     if(!result.ok)throw new Error(result.error||"Could not load data.");
 
     data.members=result.members||[];
+
     data.hatches=(result.hatches||[]).map(h=>{
       if(typeof h.raw==="string"){
         try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}
@@ -410,12 +539,17 @@ async function loadData(){
 
     $("memberSelect").innerHTML=
       '<option value="">Choose a member...</option>'+
-      data.members.map(m=>`<option value="${escapeHTML(m.user_id)}">${escapeHTML(m.display_name||m.username)} (@${escapeHTML(m.username)})</option>`).join("");
+      data.members.map(m=>`
+        <option value="${escapeHTML(m.user_id)}">
+          ${escapeHTML(m.display_name||m.username)} (@${escapeHTML(m.username)})
+        </option>
+      `).join("");
 
     renderClan();
     searchMembers();
     renderMember();
     renderSearchMember();
+
   }catch(error){
     $("status").textContent="Could not load tracker data: "+error.message;
   }
