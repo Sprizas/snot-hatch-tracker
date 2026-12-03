@@ -1,0 +1,12 @@
+
+name = "snot-hatch-tracker"
+main = "src/index.js"
+compatibility_date = "2026-12-03"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "snot-hatch-tracker"
+database_id = "9213a88e-f044-4d7c-bed0-2ac39091"
