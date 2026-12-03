@@ -1,0 +1,1 @@
+# snot-hatch-tracker
