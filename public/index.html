@@ -229,12 +229,10 @@ function valueOf(h){
   return result.value!=null&&Number.isFinite(result.value)?result.value:null;
 }
 
-/* Round trading values UP. */
 function formatNumber(n){
   return Math.ceil(Number(n)||0).toLocaleString("en-US");
 }
 
-/* Round luck UP everywhere it is displayed. */
 function formatLuck(n){
   return Math.ceil(Number(n)||0).toLocaleString("en-US");
 }
@@ -316,6 +314,67 @@ function stat(label,value){
   return `<div class="stat"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
 }
 
+/* Convert hatch odds to probability so different formats can be compared. */
+function rarityProbability(h){
+  const n=oddsOf(h);
+  if(!Number.isFinite(n)||n<=0)return Infinity;
+  return n<1?n:1/n;
+}
+
+/* Group identical pet variants, then select the six rarest unique pets. */
+function rarestPets(hatches){
+  const groups=new Map();
+
+  hatches.forEach(h=>{
+    const variant=[
+      h.pretty,
+      h.rarity,
+      h.raw?.mutation,
+      h.raw?.aura===true?"Aura":h.raw?.aura
+    ].filter(Boolean).join(" · ") || "Standard";
+
+    const key=[
+      normalizeName(nameOf(h)),
+      normalizeName(variant)
+    ].join("|");
+
+    const probability=rarityProbability(h);
+
+    if(!groups.has(key)){
+      groups.set(key,{
+        hatch:h,
+        name:nameOf(h),
+        variant,
+        probability,
+        members:new Set(),
+        serials:[]
+      });
+    }
+
+    const g=groups.get(key);
+
+    if(probability<g.probability){
+      g.hatch=h;
+      g.probability=probability;
+    }
+
+    const player=h.display_name||h.username;
+    if(player)g.members.add(player);
+
+    const serial=h.serial??h.raw?.serial;
+    if(serial!=null)g.serials.push(serial);
+  });
+
+  return [...groups.values()]
+    .filter(g=>Number.isFinite(g.probability))
+    .sort((a,b)=>
+      a.probability-b.probability ||
+      a.name.localeCompare(b.name)
+    )
+    .slice(0,6);
+}
+
+/* Top haul remains based on hatch count, not rarity. */
 function topPets(hatches){
   const map=new Map();
   hatches.forEach(h=>{
@@ -633,10 +692,10 @@ async function drawInfographic(kind,member,hatches){
     fitText(ctx,item[1],x+40,y+83,sw-75,40,"#fff");
   });
 
-  text(ctx,"SPECIAL PULLS",70,565,29,"#fff","bold");
-  text(ctx,"NOTABLE HATCHES",300,565,19,accent,"bold");
+  text(ctx,"6 RAREST PETS",70,565,29,"#fff","bold");
+  text(ctx,"RANKED BY HATCH ODDS",330,565,19,accent,"bold");
 
-  const groups=groupedSpecials(hatches).slice(0,6);
+  const groups=rarestPets(hatches);
   const cardW=570,cardH=165,startX=70,startY=585;
   const cardGapX=20,cardGapY=16;
 
@@ -649,7 +708,7 @@ async function drawInfographic(kind,member,hatches){
     rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff25");
 
     if(!g){
-      text(ctx,"No additional special pulls",x+28,y+88,22,"#a99bb8");
+      text(ctx,"No more pets with recorded hatch odds",x+28,y+88,20,"#a99bb8");
       continue;
     }
 
@@ -669,16 +728,19 @@ async function drawInfographic(kind,member,hatches){
     else rounded(ctx,x+20,y+23,120,120,14,"#171321");
 
     fitText(ctx,g.name,x+160,y+42,cardW-185,32,"#fff");
-    fitText(ctx,g.variant||"SPECIAL",x+160,y+74,cardW-185,21,cardAccent);
-    text(ctx,`Quantity: ${g.count}`,x+160,y+108,23,"#e8dff0");
+    fitText(ctx,g.variant,x+160,y+72,cardW-185,19,cardAccent,"normal");
 
-    const serials=g.serials.slice(0,5).map(n=>"#"+n).join(", ")||"Unavailable";
-    fitText(ctx,"Serials: "+serials,x+160,y+137,cardW-185,19,"#b9adc7","normal");
+    text(ctx,"Odds: "+formatOdds(g.hatch),x+160,y+103,21,"#e8dff0","bold");
 
-    const groupValue=g.knownValues
-      ?formatNumber(g.values)+" ("+g.knownValues+" valued)"
-      :"Unavailable";
-    text(ctx,"Value: "+groupValue,x+160,y+158,17,"#b9adc7");
+    const players=[...g.members];
+    fitText(
+      ctx,
+      "Hatched by: "+(players.join(", ")||"Unknown"),
+      x+160,y+132,cardW-185,18,"#b9adc7","normal"
+    );
+
+    const serials=g.serials.slice(0,4).map(n=>"#"+n).join(", ")||"Unavailable";
+    fitText(ctx,"Serials: "+serials,x+160,y+156,cardW-185,17,"#b9adc7","normal");
   }
 
   rounded(ctx,70,960,1760,65,16,"#211a2d","#ffffff25");
