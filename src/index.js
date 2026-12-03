@@ -6,7 +6,6 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Database health check
     if (url.pathname === "/health") {
       const members = await env.DB
         .prepare("SELECT COUNT(*) AS count FROM members")
@@ -24,7 +23,7 @@ export default {
       });
     }
 
-    // Dashboard data API
+    // Existing clan data
     if (url.pathname === "/api/data") {
       try {
         const [members, hatches] = await Promise.all([
@@ -48,28 +47,74 @@ export default {
         return json({
           ok: true,
           members: members.results || [],
-          hatches: (hatches.results || []).map(h => {
-            let raw = {};
+          hatches: (hatches.results || []).map(parseHatch)
+        });
+      } catch (error) {
+        return json({ ok: false, error: error.message }, 500);
+      }
+    }
 
-            try {
-              raw = JSON.parse(h.raw_json || "{}");
-            } catch {}
+    // Search any player's hatch history
+    if (url.pathname === "/api/player") {
+      const username = (url.searchParams.get("username") || "").trim();
 
-            return {
-              ...h,
-              raw
-            };
-          })
+      if (!username || username.length > 40) {
+        return json({
+          ok: false,
+          error: "Enter a valid player username."
+        }, 400);
+      }
+
+      try {
+        const hatchUrl = new URL(API_BASE);
+        hatchUrl.searchParams.set("r", "hatches");
+        hatchUrl.searchParams.set("limit", "60");
+        hatchUrl.searchParams.set("kind", "pets");
+        hatchUrl.searchParams.set("q", username);
+
+        const response = await fetch(hatchUrl);
+
+        if (!response.ok) {
+          throw new Error(`Pets Universe returned HTTP ${response.status}`);
+        }
+
+        const result = await response.json();
+
+        if (!result.ok || !Array.isArray(result.list)) {
+          throw new Error("Unexpected hatch API response.");
+        }
+
+        return json({
+          ok: true,
+          username,
+          count: result.list.length,
+          limit: 60,
+          hatches: result.list
+            .filter(h => h.id && Number.isFinite(Number(h.at)))
+            .map(h => parseHatch({
+              id: String(h.id),
+              user_id: String(h.uid || ""),
+              username: h.name || username,
+              display_name: h.display || username,
+              pet: h.pet ?? null,
+              pretty: h.pretty ?? null,
+              rarity: h.rarity ?? null,
+              serial: h.serial ?? null,
+              source: h.source ?? null,
+              chance: h.chance ?? null,
+              hatched_at: Number(h.at),
+              raw_json: JSON.stringify(h)
+            }))
         });
       } catch (error) {
         return json({
           ok: false,
           error: error.message
-        }, 500);
+        }, 502);
       }
     }
 
-    // Manual sync
+    // Existing manual sync
     if (url.pathname === "/sync" && request.method === "POST") {
       if (
         !env.ADMIN_TOKEN ||
@@ -85,14 +130,11 @@ export default {
           ...(await collect(env))
         });
       } catch (error) {
-        return json({
-          ok: false,
-          error: error.message
-        }, 500);
+        return json({ ok: false, error: error.message }, 500);
       }
     }
 
-    // Serve dashboard files when static assets are configured
+    // Serve dashboard
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
@@ -109,7 +151,21 @@ export default {
   }
 };
 
-// Collect clan members and their hatches
+function parseHatch(h) {
+  let raw = {};
+
+  try {
+    raw = typeof h.raw_json === "string"
+      ? JSON.parse(h.raw_json || "{}")
+      : (h.raw_json || {});
+  } catch {}
+
+  return {
+    ...h,
+    raw
+  };
+}
+
 async function collect(env) {
   const clanResponse = await fetch(
     `${API_BASE}?r=clan&id=${CLAN_ID}`
@@ -148,7 +204,6 @@ async function collect(env) {
 
     try {
       const hatchUrl = new URL(API_BASE);
-
       hatchUrl.searchParams.set("r", "hatches");
       hatchUrl.searchParams.set("limit", "60");
       hatchUrl.searchParams.set("kind", "pets");
@@ -217,12 +272,12 @@ async function collect(env) {
   };
 }
 
-// JSON response helper
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
-      "content-type": "application/json; charset=utf-8"
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
     }
   });
 }
