@@ -5,111 +5,70 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SNOT Hatch Tracker</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-
 <style>
 :root{
-  --background:#090b16;
-  --card:#14182b;
-  --inner:#1c2240;
-  --accent:#8b5cf6;
-  --blue:#38bdf8;
-  --text:#f4f3ff;
-  --muted:#9ba5c4;
-  --border:#303653;
+  --bg:#100d19;--card:#1d1728;--inner:#292036;
+  --accent:#a855f7;--text:#fff;--muted:#b9adc7;
+  --border:#40334e;
 }
 *{box-sizing:border-box}
 body{
-  margin:0;
-  background:radial-gradient(ellipse at top,#29204b,transparent 48%),var(--background);
-  color:var(--text);
-  font-family:Arial,sans-serif;
+  margin:0;color:var(--text);font-family:Arial,sans-serif;
+  background:radial-gradient(ellipse at 15% 0%,#482344 0%,transparent 42%),
+             radial-gradient(ellipse at 90% 15%,#30204f 0%,transparent 40%),var(--bg);
 }
-main{max-width:1100px;margin:auto;padding:24px 15px 50px}
-header{
-  display:flex;justify-content:space-between;align-items:center;
-  gap:15px;flex-wrap:wrap;margin-bottom:22px
-}
+main{max-width:1150px;margin:auto;padding:24px 16px 50px}
+header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:12px}
 .logo{
-  width:48px;height:48px;display:grid;place-items:center;
-  border-radius:15px;background:linear-gradient(135deg,var(--accent),var(--blue));
-  font-size:23px;font-weight:bold
+  width:48px;height:48px;border-radius:15px;display:grid;place-items:center;
+  background:linear-gradient(135deg,#f97316,#9333ea);font-size:25px;font-weight:bold
 }
-h1{font-size:26px;margin:0}
-h2{font-size:19px;margin:0 0 15px}
+h1{font-size:25px;margin:0}
+h2{font-size:19px;margin:0 0 14px}
 .subtitle,.muted{color:var(--muted);font-size:13px}
 .subtitle{margin-top:5px}
-.controls,.export-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.controls,.export-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 input,select,button{
-  padding:11px 12px;border-radius:9px;border:1px solid var(--border);
+  padding:11px 12px;border-radius:10px;border:1px solid var(--border);
   background:var(--inner);color:var(--text);font-size:14px;max-width:100%
 }
 button{cursor:pointer}
-button.primary{background:var(--accent);border:0;font-weight:bold}
+button.primary{background:linear-gradient(110deg,#ea580c,#9333ea);border:0;font-weight:bold}
 button:disabled{opacity:.5;cursor:wait}
-.tabs{display:flex;gap:8px;margin:20px 0}
+.tabs{display:flex;gap:8px;margin:24px 0 18px}
 .tab.active{background:var(--accent);border-color:var(--accent)}
 .panel,.member-card{
-  background:var(--card);border:1px solid var(--border);
+  background:rgba(29,23,40,.94);border:1px solid var(--border);
   border-radius:16px;padding:18px;margin-bottom:15px
 }
-.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
-.stat{
-  min-width:0;padding:12px;background:var(--inner);
-  border:1px solid var(--border);border-radius:11px
-}
-.stat small{
-  display:block;color:var(--muted);font-size:10px;text-transform:uppercase
-}
-.stat strong{
-  display:block;margin-top:6px;font-size:19px;overflow-wrap:anywhere
-}
-.section-title{
-  color:var(--muted);font-size:11px;text-transform:uppercase;
-  letter-spacing:1px;margin:20px 0 9px
-}
-.pull{
-  display:flex;align-items:center;gap:12px;background:var(--inner);
-  border-radius:11px;padding:10px;margin:8px 0;min-width:0
-}
-.pet-image{
-  width:58px;height:58px;object-fit:contain;flex-shrink:0;
-  border-radius:9px;background:#11162a
-}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stat{min-width:0;padding:13px;background:var(--inner);border:1px solid var(--border);border-radius:11px}
+.stat small{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.7px}
+.stat strong{display:block;margin-top:7px;font-size:19px;overflow-wrap:anywhere}
+.section-title{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:1px;margin:20px 0 9px}
+.pull{display:flex;align-items:center;gap:12px;background:var(--inner);border-radius:11px;padding:10px;margin:8px 0;min-width:0}
+.pet-image{width:58px;height:58px;object-fit:contain;flex-shrink:0;border-radius:9px;background:#171321}
 .pet-image.small{width:44px;height:44px}
-.pet-placeholder{
-  display:grid;place-items:center;color:var(--muted);
-  font-size:10px;text-align:center
-}
+.pet-placeholder{display:grid;place-items:center;color:var(--muted);font-size:10px;text-align:center}
 .hidden{display:none!important}
-.notice{
-  padding:12px;border:1px solid var(--border);border-radius:10px;
-  color:var(--muted);font-size:13px;margin:10px 0
-}
+.notice{padding:12px;border:1px solid var(--border);border-radius:10px;color:var(--muted);font-size:13px;margin:10px 0}
 .member-select{width:100%;max-width:420px}
 .pull-info{min-width:0;flex:1}
 .pull-info strong{display:block;overflow-wrap:anywhere}
-.pill{
-  display:inline-block;background:#382953;color:#e0caff;
-  border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px
-}
-#status{margin:12px 0}
-@media(max-width:850px){
-  .stats{grid-template-columns:repeat(3,minmax(0,1fr))}
-}
-@media(max-width:500px){
-  h1{font-size:22px}
+.pill{display:inline-block;background:#382953;color:#e0caff;border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px}
+#status{margin:12px 0;color:var(--muted);font-size:13px}
+.history-section{margin-top:20px}
+@media(max-width:650px){
+  h1{font-size:21px}
   .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .controls input{width:calc(50% - 5px)}
   .controls button{flex:1}
 }
 </style>
 </head>
-
 <body>
 <main>
-
 <header>
   <div class="brand">
     <div class="logo">S</div>
@@ -118,7 +77,6 @@ button:disabled{opacity:.5;cursor:wait}
       <div class="subtitle">PIETSNOT Clan · Hatch Statistics</div>
     </div>
   </div>
-
   <div class="controls">
     <input type="date" id="startDate" aria-label="Start date">
     <input type="date" id="endDate" aria-label="End date">
@@ -132,13 +90,13 @@ button:disabled{opacity:.5;cursor:wait}
   <button class="tab" onclick="showTab('members',this)">Members</button>
 </div>
 
-<div id="status" class="muted">Loading hatch data...</div>
+<div id="status">Loading hatch data...</div>
 
 <section id="clan">
   <div class="export-row">
-    <button class="primary" onclick="exportPNG('clanExport','SNOT-clan-recap',this)">Save clan recap PNG</button>
+    <button class="primary" onclick="exportPNG('clan',this)">Save clan recap PNG</button>
   </div>
-  <div id="clanExport"></div>
+  <div id="clanContent"></div>
 </section>
 
 <section id="members" class="hidden">
@@ -149,469 +107,359 @@ button:disabled{opacity:.5;cursor:wait}
     </select>
   </div>
   <div class="export-row">
-    <button class="primary" onclick="exportPNG('memberExport','SNOT-member-recap',this)">Save member PNG</button>
+    <button class="primary" onclick="exportPNG('member',this)">Save member PNG</button>
   </div>
-  <div id="memberExport"></div>
+  <div id="memberContent"></div>
 </section>
-
 </main>
 
 <script>
-let data={members:[],hatches:[]};
-const thumbnailCache={};
-
+const data={members:[],hatches:[]};
 const $=id=>document.getElementById(id);
+const imageCache=new Map();
 
-function escapeHTML(value){
-  return String(value??"—").replace(/[&<>"']/g,c=>({
+function esc(v){
+  return String(v??"—").replace(/[&<>"']/g,c=>({
     "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
   })[c]);
 }
-
 function showTab(name,button){
-  ["clan","members"].forEach(id=>{
-    $(id).classList.toggle("hidden",id!==name);
-  });
+  ["clan","members"].forEach(id=>$(id).classList.toggle("hidden",id!==name));
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
   button.classList.add("active");
 }
-
 function resetDates(){
-  $("startDate").value="";
-  $("endDate").value="";
-  renderClan();
-  renderMember();
+  $("startDate").value="";$("endDate").value="";
+  renderClan();renderMember();
 }
-
 function filtered(hatches){
-  const start=$("startDate").value
-    ?new Date($("startDate").value+"T00:00:00").getTime()/1000:0;
-  const end=$("endDate").value
-    ?new Date($("endDate").value+"T23:59:59").getTime()/1000:Infinity;
-
-  return hatches.filter(h=>
-    Number(h.hatched_at)>=start&&Number(h.hatched_at)<=end
-  );
+  const start=$("startDate").value?new Date($("startDate").value+"T00:00:00").getTime()/1000:0;
+  const end=$("endDate").value?new Date($("endDate").value+"T23:59:59").getTime()/1000:Infinity;
+  return hatches.filter(h=>Number(h.hatched_at)>=start&&Number(h.hatched_at)<=end);
 }
-
-function nameOf(h){
-  return h.pretty||h.pet||h.raw?.pretty||h.raw?.pet||"Unknown pet";
-}
-
-function rarityOf(h){
-  return String(h.rarity||h.raw?.rarity||"").toLowerCase();
-}
-
-/* Pet images load through the Cloudflare Worker proxy. */
-async function resolvePetImages(root=document){
-  const images=[...root.querySelectorAll("img[data-asset-id]")];
-
-  await Promise.all(images.map(async img=>{
-    const id=img.dataset.assetId;
-    if(!id||!img.isConnected)return;
-
-    if(!thumbnailCache[id]){
-      thumbnailCache[id]=`/api/pet-image?assetId=${encodeURIComponent(id)}`;
-    }
-
-    img.loading="eager";
-
-    if(img.dataset.loaded==="true"&&img.src)return;
-
-    img.dataset.loaded="true";
-    img.src=thumbnailCache[id];
-
-    img.onerror=()=>{
-      const placeholder=document.createElement("div");
-      placeholder.className="pet-image pet-placeholder";
-      placeholder.textContent="Image unavailable";
-      img.replaceWith(placeholder);
-    };
-  }));
-}
-
-function getStats(hatches){
-  const secrets=hatches.filter(h=>rarityOf(h).includes("secret")).length;
-  const exclusives=hatches.filter(h=>rarityOf(h).includes("exclusive")).length;
-
-  const rarest=hatches.reduce((best,h)=>{
-    const chance=Number(h.raw?.pchance||h.raw?.chance||0);
-    const old=Number(best?.raw?.pchance||best?.raw?.chance||0);
-    return !best||(chance>0&&(!old||chance<old))?h:best;
-  },null);
-
-  const luckiest=hatches.reduce((best,h)=>{
-    const luck=Number(h.raw?.luck||h.raw?.sluck||0);
-    const old=Number(best?.raw?.luck||best?.raw?.sluck||0);
-    return luck>old?h:best;
-  },null);
-
-  return {total:hatches.length,secrets,exclusives,rarest,luckiest};
-}
-
-function luckValue(h){
-  return h?.raw?.luck||h?.raw?.sluck||"—";
-}
-
-function stat(label,value){
-  return `<div class="stat">
-    <small>${escapeHTML(label)}</small>
-    <strong>${escapeHTML(value)}</strong>
-  </div>`;
-}
-
-function topPets(hatches){
-  const counts={};
-  const examples={};
-
-  hatches.forEach(h=>{
-    const name=nameOf(h);
-    counts[name]=(counts[name]||0)+1;
-    examples[name]=examples[name]||h;
-  });
-
-  return Object.entries(counts)
-    .sort((a,b)=>b[1]-a[1])
-    .slice(0,2)
-    .map(([name,count])=>({name,count,hatch:examples[name]}));
-}
-
+function nameOf(h){return h.pretty||h.pet||h.raw?.pretty||h.raw?.pet||"Unknown pet"}
+function rarityOf(h){return String(h.rarity||h.raw?.rarity||"").toLowerCase()}
+function luckOf(h){return Number(h?.raw?.luck||h?.raw?.sluck||0)}
+function oddsOf(h){return Number(h?.raw?.pchance||h?.raw?.chance||0)}
 function specialPull(h){
-  const text=[
-    h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation
-  ].join(" ").toLowerCase();
-
+  const text=[h.pretty,h.pet,h.rarity,h.raw?.aura,h.raw?.mutation].join(" ").toLowerCase();
   return /secret|exclusive|diamond|gold|mutation/.test(text);
 }
-
-function formatDate(timestamp){
-  const date=new Date(Number(timestamp)*1000);
-  return Number.isNaN(date.getTime())
-    ?"Unknown date":date.toLocaleString();
+function formatOdds(h){
+  const n=oddsOf(h);
+  if(!n)return "—";
+  if(n<1)return "1 in "+Math.round(1/n).toLocaleString();
+  return String(n);
 }
-
-function pullCard(h,memberLabel=""){
-  const variant=[
-    h.pretty,h.rarity,h.raw?.aura===true?"Aura":h.raw?.aura,
-    h.raw?.mutation
-  ].filter(Boolean).join(" · ");
-
-  return `
-    <div class="pull">
-      ${petImage(h)}
-      <div class="pull-info">
-        <strong>${escapeHTML(nameOf(h))}</strong>
-        <span class="pill">${escapeHTML(variant||"Hatch")}</span>
-        <div class="muted">
-          Serial #${escapeHTML(h.serial??h.raw?.serial??"—")}
-          ${memberLabel?" · "+escapeHTML(memberLabel):""}
-        </div>
-        <div class="muted">${escapeHTML(formatDate(h.hatched_at))}</div>
-      </div>
-    </div>`;
+function formatValue(h){
+  const v=h.raw?.trading_value??h.raw?.value??h.raw?.tradeValue;
+  return v==null?"Unavailable":Number(v).toLocaleString();
 }
-
 function petImage(h,small=false){
-  const id=h.raw?.icon||h.icon;
-  const size=small?"small":"";
-
-  if(!id||!/^\d+$/.test(String(id))){
-    return `<div class="pet-image pet-placeholder ${size}">No image</div>`;
-  }
-
-  return `<img
-    class="pet-image ${size}"
-    data-asset-id="${escapeHTML(id)}"
-    alt="${escapeHTML(nameOf(h))}"
-    loading="lazy"
-    crossorigin="anonymous"
-    style="object-fit:contain"
-  >`;
+  const id=h?.raw?.icon||h?.icon;
+  if(!id||!/^\d+$/.test(String(id)))return '<div class="pet-image pet-placeholder">No image</div>';
+  return `<img class="pet-image ${small?"small":""}" data-asset-id="${esc(id)}" alt="${esc(nameOf(h))}">`;
 }
-
-function renderClan(){
-  const hatches=filtered(data.hatches);
-  const s=getStats(hatches);
-
-  $("status").textContent=
-    `${hatches.length.toLocaleString()} collected hatches · ${data.members.length} clan members`;
-
-  const rarestMember=s.rarest
-    ?(s.rarest.display_name||s.rarest.username):"—";
-
-  const luckiestMember=s.luckiest
-    ?(s.luckiest.display_name||s.luckiest.username):"—";
-
-  const rarestOdds=s.rarest?.raw?.pchance||s.rarest?.raw?.chance||"—";
-  const luck=luckValue(s.luckiest);
-
-  $("clanExport").innerHTML=`
-    <div class="panel">
-      <h2>PIETSNOT · Clan recap</h2>
-
-      <div class="stats">
-        ${stat("Total hatches",s.total.toLocaleString())}
-        ${stat("Secrets",s.secrets)}
-        ${stat("Exclusives",s.exclusives)}
-        ${stat("Trading value","Not published")}
-        ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
-        ${stat("Rarest luck",luck)}
-      </div>
-
-      <div class="notice">
-        Trading value is unavailable until a verified Pets Universe trading-value source is connected.
-      </div>
-
-      <div class="section-title">Rarest pull</div>
-      ${s.rarest?pullCard(s.rarest,rarestMember):'<div class="muted">No records</div>'}
-      <div class="muted">
-        Odds: ${escapeHTML(rarestOdds)} · Player: ${escapeHTML(rarestMember)}
-      </div>
-
-      <div class="section-title">Luckiest member</div>
-      <strong>${escapeHTML(luck)}</strong>
-      <span class="muted"> · ${escapeHTML(luckiestMember)}</span>
-
-      <div class="section-title">Top 2 clan hauls</div>
-      ${topPets(hatches).map(p=>`
-        <div class="pull">
-          ${petImage(p.hatch,true)}
-          <div class="pull-info">
-            <strong>${escapeHTML(p.name)}</strong>
-            <span class="muted">×${p.count.toLocaleString()}</span>
-          </div>
-        </div>
-      `).join("")||'<div class="muted">No records</div>'}
-    </div>
-
-    <div class="panel">
-      <h2>Clan special pulls</h2>
-      ${hatches.filter(specialPull).slice(0,100)
-        .map(h=>pullCard(h,h.display_name||h.username)).join("")
-        ||'<div class="muted">No special pulls found.</div>'}
-    </div>`;
-
-  resolvePetImages($("clanExport"));
-}
-
-function memberHatches(member){
-  return filtered(data.hatches.filter(
-    h=>String(h.user_id)===String(member.user_id)
-  ));
-}
-
-function memberRecapHTML(member){
-  const mine=memberHatches(member);
-  const s=getStats(mine);
-
-  const specials=mine.filter(specialPull);
-
-  return `
-    <div class="member-card">
-      <h2>${escapeHTML(member.display_name||member.username)}</h2>
-      <div class="muted">
-        @${escapeHTML(member.username)} · ${mine.length} collected hatches
-      </div>
-
-      <div class="stats" style="margin-top:14px">
-        ${stat("Total hatches",s.total.toLocaleString())}
-        ${stat("Secrets",s.secrets)}
-        ${stat("Exclusives",s.exclusives)}
-        ${stat("Trading value","Not published")}
-        ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
-        ${stat("Rarest luck",luckValue(s.luckiest))}
-      </div>
-
-      <div class="notice">
-        Trading value is unavailable until verified pet values can be connected.
-      </div>
-
-      <div class="section-title">Rarest pull</div>
-      ${s.rarest?pullCard(s.rarest):'<div class="muted">No records found.</div>'}
-
-      <div class="section-title">Special pulls (${specials.length})</div>
-      ${specials.map(h=>pullCard(h)).join("")
-        ||'<div class="muted">No special pulls found.</div>'}
-
-      <div class="section-title">Top 2 haul</div>
-      ${topPets(mine).map(p=>`
-        <div class="pull">
-          ${petImage(p.hatch,true)}
-          <div class="pull-info">
-            <strong>${escapeHTML(p.name)}</strong>
-            <span class="muted">×${p.count.toLocaleString()}</span>
-          </div>
-        </div>
-      `).join("")||'<div class="muted">No records found.</div>'}
-
-      <div class="history-section">
-        <div class="section-title">All collected hatches (${mine.length})</div>
-        ${mine.map(h=>pullCard(h)).join("")
-          ||'<div class="muted">No hatch records collected yet.</div>'}
-      </div>
-    </div>`;
-}
-
-function renderMember(){
-  const id=$("memberSelect").value;
-  const member=data.members.find(
-    m=>String(m.user_id)===String(id)
-  );
-
-  $("memberExport").innerHTML=member
-    ?memberRecapHTML(member)
-    :'<div class="notice">Choose a member to see their recap.</div>';
-
-  resolvePetImages($("memberExport"));
-}
-
-/* Wait for images, but never let one image block the export indefinitely. */
-function waitForImage(img){
-  if(img.complete)return Promise.resolve();
-
-  return new Promise(resolve=>{
-    let finished=false;
-
-    const done=()=>{
-      if(finished)return;
-      finished=true;
-      clearTimeout(timer);
-      img.removeEventListener("load",done);
-      img.removeEventListener("error",done);
-      resolve();
-    };
-
-    const timer=setTimeout(done,5000);
-    img.addEventListener("load",done,{once:true});
-    img.addEventListener("error",done,{once:true});
+function resolveImages(root){
+  root.querySelectorAll("img[data-asset-id]").forEach(img=>{
+    const id=img.dataset.assetId;
+    if(!id||img.dataset.loaded)return;
+    img.dataset.loaded="1";
+    img.src="/api/pet-image?assetId="+encodeURIComponent(id);
+    img.onerror=()=>{img.replaceWith(Object.assign(document.createElement("div"),{className:"pet-image pet-placeholder",textContent:"Image unavailable"}))};
   });
 }
-
-async function exportPNG(elementId,fileName,button){
-  const element=$(elementId);
-
-  if(!element||!element.innerHTML.trim()){
-    alert("Nothing to export yet.");
-    return;
-  }
-
-  if(typeof html2canvas==="undefined"){
-    alert("PNG export library could not load. Check your internet connection.");
-    return;
-  }
-
-  const originalButtonText=button?.textContent;
-
-  if(button){
-    button.disabled=true;
-    button.textContent="Preparing PNG...";
-  }
-
-  let clone=null;
-
-  try{
-    /* Make a separate copy for the PNG. The website remains unchanged. */
-    clone=element.cloneNode(true);
-
-    /* Remove the complete hatch history from member PNG exports. */
-    clone.querySelectorAll(".history-section").forEach(section=>section.remove());
-
-    const width=Math.max(
-      320,
-      Math.round(element.getBoundingClientRect().width||element.offsetWidth)
-    );
-
-    clone.style.width=width+"px";
-    clone.style.maxWidth="none";
-    clone.style.margin="0";
-    clone.style.position="fixed";
-    clone.style.left="-100000px";
-    clone.style.top="0";
-    clone.style.zIndex="-1";
-    clone.style.display="block";
-    clone.style.visibility="visible";
-    clone.style.background="#090b16";
-
-    document.body.appendChild(clone);
-
-    /* Only resolve and wait for images that are part of the recap. */
-    await resolvePetImages(clone);
-
-    const images=[...clone.querySelectorAll("img")];
-    await Promise.all(images.map(waitForImage));
-
-    const canvas=await html2canvas(clone,{
-      backgroundColor:"#090b16",
-      scale:1,
-      useCORS:true,
-      allowTaint:false,
-      logging:false,
-      imageTimeout:5000
-    });
-
-    const blob=await new Promise(resolve=>{
-      canvas.toBlob(resolve,"image/png");
-    });
-
-    if(!blob)throw new Error("Could not create PNG image.");
-
-    const url=URL.createObjectURL(blob);
-    const link=document.createElement("a");
-    link.download=fileName+".png";
-    link.href=url;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    setTimeout(()=>URL.revokeObjectURL(url),2000);
-
-  }catch(error){
-    console.error(error);
-    alert("PNG export failed. Please try again.");
-  }finally{
-    if(clone)clone.remove();
-
-    if(button){
-      button.disabled=false;
-      button.textContent=originalButtonText||"Save PNG";
-    }
-  }
+function getStats(hatches){
+  const rarest=hatches.reduce((best,h)=>{
+    const n=oddsOf(h),old=oddsOf(best);
+    return n>0&&(!best||old===0||n<old)?h:best;
+  },null);
+  const luckiest=hatches.reduce((best,h)=>luckOf(h)>luckOf(best)?h:best,null);
+  return {
+    total:hatches.length,
+    secrets:hatches.filter(h=>rarityOf(h).includes("secret")).length,
+    exclusives:hatches.filter(h=>rarityOf(h).includes("exclusive")).length,
+    rarest,luckiest,
+    specials:hatches.filter(specialPull)
+  };
+}
+function stat(label,value){
+  return `<div class="stat"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
+}
+function topPets(hatches){
+  const map=new Map();
+  hatches.forEach(h=>{
+    const name=nameOf(h);
+    if(!map.has(name))map.set(name,{name,count:0,hatch:h});
+    map.get(name).count++;
+  });
+  return [...map.values()].sort((a,b)=>b.count-a.count).slice(0,2);
+}
+function groupedSpecials(hatches){
+  const groups=new Map();
+  hatches.filter(specialPull).forEach(h=>{
+    const variant=[h.rarity,h.raw?.mutation,h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" ");
+    const key=[nameOf(h),variant].join("|");
+    if(!groups.has(key))groups.set(key,{hatch:h,name:nameOf(h),variant,count:0,serials:[],members:new Set(),values:[]});
+    const g=groups.get(key);
+    g.count++;
+    const serial=h.serial??h.raw?.serial;
+    if(serial!=null)g.serials.push(serial);
+    if(h.username)g.members.add(h.username);
+    const value=h.raw?.trading_value??h.raw?.value??h.raw?.tradeValue;
+    if(value!=null&&Number.isFinite(Number(value)))g.values.push(Number(value));
+  });
+  return [...groups.values()].sort((a,b)=>b.count-a.count);
+}
+function dateRangeLabel(){
+  const a=$("startDate").value,b=$("endDate").value;
+  if(!a&&!b)return "ALL TIME";
+  return `${a||"Beginning"} — ${b||"Present"}`;
+}
+function pullHTML(h,memberLabel=""){
+  const variant=[h.pretty,h.rarity,h.raw?.mutation,h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" · ");
+  return `<div class="pull">${petImage(h)}<div class="pull-info">
+    <strong>${esc(nameOf(h))}</strong><span class="pill">${esc(variant||"Hatch")}</span>
+    <div class="muted">Serial #${esc(h.serial??h.raw?.serial??"—")}${memberLabel?" · "+esc(memberLabel):""}</div>
+  </div></div>`;
+}
+function statsHTML(s){
+  return `<div class="stats">
+    ${stat("Secrets",s.secrets)}
+    ${stat("Exclusives",s.exclusives)}
+    ${stat("Trading Value","Unavailable")}
+    ${stat("Rarest Pull",s.rarest?nameOf(s.rarest):"—")}
+    ${stat("Best Luck",s.luckiest?luckOf(s.luckiest):"—")}
+    ${stat("Total Eggs",s.total.toLocaleString())}
+  </div>`;
+}
+function haulHTML(hatches){
+  return topPets(hatches).map(p=>`<div class="pull">${petImage(p.hatch,true)}
+    <div class="pull-info"><strong>${esc(p.name)}</strong><span class="muted">×${p.count.toLocaleString()}</span></div>
+  </div>`).join("")||'<div class="muted">No records found.</div>';
+}
+function renderClan(){
+  const hatches=filtered(data.hatches),s=getStats(hatches);
+  $("status").textContent=`${hatches.length.toLocaleString()} collected hatches · ${data.members.length} clan members`;
+  $("clanContent").innerHTML=`<div class="panel">
+    <h2>PIETSNOT · Clan recap</h2>${statsHTML(s)}
+    <div class="section-title">Rarest pull</div>
+    ${s.rarest?pullHTML(s.rarest,s.rarest.display_name||s.rarest.username):'<div class="muted">No records</div>'}
+    <div class="muted">Odds: ${esc(formatOdds(s.rarest))} · Player: ${esc(s.rarest?.display_name||s.rarest?.username||"—")}</div>
+    <div class="section-title">Best luck</div>
+    <strong>${esc(s.luckiest?luckOf(s.luckiest):"—")}</strong>
+    <span class="muted"> · ${esc(s.luckiest?.display_name||s.luckiest?.username||"—")}</span>
+    <div class="section-title">Top 2 clan haul</div>${haulHTML(hatches)}
+    <div class="notice">Trading values and pet existing counts will display when verified data is available.</div>
+    <div class="section-title">Special pulls (${s.specials.length})</div>
+    ${s.specials.slice(0,100).map(h=>pullHTML(h,h.display_name||h.username)).join("")||'<div class="muted">No special pulls found.</div>'}
+  </div>`;
+  resolveImages($("clanContent"));
+}
+function memberHatches(member){
+  return filtered(data.hatches.filter(h=>String(h.user_id)===String(member.user_id)));
+}
+function memberRecapHTML(member){
+  const mine=memberHatches(member),s=getStats(mine);
+  const avatar=`/api/avatar?userId=${encodeURIComponent(member.user_id)}`;
+  return `<div class="member-card">
+    <div style="display:flex;align-items:center;gap:13px;margin-bottom:16px">
+      <img src="${avatar}" alt="" onerror="this.style.display='none'" style="width:58px;height:58px;border-radius:50%;background:#34263f;object-fit:cover">
+      <div><h2>${esc(member.display_name||member.username)}</h2>
+      <div class="muted">@${esc(member.username)}</div></div>
+    </div>
+    ${statsHTML(s)}
+    <div class="section-title">Rarest pull</div>
+    ${s.rarest?pullHTML(s.rarest):'<div class="muted">No records found.</div>'}
+    <div class="section-title">Special pulls (${s.specials.length})</div>
+    ${s.specials.map(h=>pullHTML(h)).join("")||'<div class="muted">No special pulls found.</div>'}
+    <div class="section-title">Top 2 haul</div>${haulHTML(mine)}
+    <div class="history-section">
+      <div class="section-title">Full hatch history (${mine.length})</div>
+      ${mine.map(h=>pullHTML(h)).join("")||'<div class="muted">No hatch records collected yet.</div>'}
+    </div>
+  </div>`;
+}
+function renderMember(){
+  const member=data.members.find(m=>String(m.user_id)===$("memberSelect").value);
+  $("memberContent").innerHTML=member?memberRecapHTML(member):'<div class="notice">Choose a member to see their recap.</div>';
+  resolveImages($("memberContent"));
 }
 
+/* Dedicated 1920 × 1080 infographic renderer */
+const W=1920,H=1080;
+function rounded(ctx,x,y,w,h,r,fill,stroke){
+  ctx.beginPath();ctx.roundRect(x,y,w,h,r);
+  if(fill){ctx.fillStyle=fill;ctx.fill()}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}
+}
+function accentFor(h){
+  const text=rarityOf(h)+" "+String(h?.raw?.mutation||"").toLowerCase();
+  if(text.includes("diamond"))return "#35d7ff";
+  if(text.includes("gold"))return "#ffc857";
+  if(text.includes("exclusive"))return "#ff8b45";
+  if(text.includes("secret"))return "#c084fc";
+  return "#a855f7";
+}
+function loadImage(src){
+  return new Promise(resolve=>{
+    const img=new Image();
+    img.crossOrigin="anonymous";
+    img.onload=()=>resolve(img);
+    img.onerror=()=>resolve(null);
+    img.src=src;
+  });
+}
+function text(ctx,value,x,y,size=24,color="#fff",weight="normal"){
+  ctx.font=`${weight} ${size}px Arial`;
+  ctx.fillStyle=color;ctx.fillText(String(value??"—"),x,y);
+}
+function fitText(ctx,value,x,y,maxWidth,size=24,color="#fff",weight="bold"){
+  let str=String(value??"—"),font=size;
+  ctx.font=`${weight} ${font}px Arial`;
+  while(ctx.measureText(str).width>maxWidth&&font>14){
+    font-=1;ctx.font=`${weight} ${font}px Arial`;
+  }
+  ctx.fillStyle=color;ctx.fillText(str,x,y);
+}
+function wrapText(ctx,value,x,y,maxWidth,lineHeight,maxLines=2){
+  const words=String(value??"").split(/\s+/);let line="",lines=0;
+  for(const word of words){
+    const test=line?line+" "+word:word;
+    if(ctx.measureText(test).width>maxWidth&&line){
+      ctx.fillText(line,x,y+lines*lineHeight);lines++;line=word;
+      if(lines>=maxLines-1)break;
+    }else line=test;
+  }
+  if(lines<maxLines)ctx.fillText(line,x,y+lines*lineHeight);
+}
+async function drawInfographic(kind,member,hatches){
+  const canvas=document.createElement("canvas");
+  canvas.width=W;canvas.height=H;
+  const ctx=canvas.getContext("2d");
+  const s=getStats(hatches);
+  const accent=accentFor(s.rarest);
+  const bg=ctx.createLinearGradient(0,0,W,H);
+  bg.addColorStop(0,"#17101d");bg.addColorStop(.52,"#20152b");bg.addColorStop(1,"#111322");
+  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  const glow=ctx.createRadialGradient(180,60,10,180,60,850);
+  glow.addColorStop(0,accent+"55");glow.addColorStop(1,"#17101d00");
+  ctx.fillStyle=glow;ctx.fillRect(0,0,W,H);
+
+  rounded(ctx,65,55,1790,970,34,"#171421dd","#ffffff20");
+
+  let avatar=null;
+  if(member)avatar=await loadImage(`/api/avatar?userId=${encodeURIComponent(member.user_id)}`);
+  if(avatar){
+    ctx.save();ctx.beginPath();ctx.arc(125,130,43,0,Math.PI*2);ctx.clip();
+    ctx.drawImage(avatar,82,87,86,86);ctx.restore();
+  }else{
+    rounded(ctx,82,87,86,86,24,accent);
+    text(ctx,member?(member.display_name||member.username).slice(0,1).toUpperCase():"S",108,145,42);
+  }
+
+  text(ctx,"SNOT HATCH TRACKER",190,116,22,"#c9bbd5","bold");
+  fitText(ctx,member?(member.display_name||member.username):"PIETSNOT CLAN RECAP",190,160,900,42);
+  text(ctx,member?"@"+member.username:"CLAN-WIDE HATCH STATISTICS",190,195,18,"#b9adc7");
+  text(ctx,dateRangeLabel(),1450,125,21,"#e8d9f5","bold");
+  text(ctx,"PETS UNIVERSE",1450,158,15,"#a99bb8");
+
+  const headline=kind==="member"?`${s.specials.length} Rare Hatches`:`${s.specials.length} Rare Hatches`;
+  text(ctx,headline,90,280,58,"#fff","bold");
+  text(ctx,"HATCH RECAP",92,316,16,accent,"bold");
+
+  const labels=[
+    ["SECRETS",s.secrets.toLocaleString()],
+    ["EXCLUSIVES",s.exclusives.toLocaleString()],
+    ["TRADING VALUE","Unavailable"],
+    ["RAREST PULL",s.rarest?nameOf(s.rarest):"—"],
+    ["BEST LUCK",s.luckiest?String(luckOf(s.luckiest)):"—"],
+    ["TOTAL EGGS",s.total.toLocaleString()]
+  ];
+  const sx=90,sy=350,sw=278,sh=112,gap=18;
+  labels.forEach((item,i)=>{
+    const x=sx+i*(sw+gap);
+    rounded(ctx,x,sy,sw,sh,18,"#292137","#ffffff20");
+    ctx.fillStyle=accent;ctx.fillRect(x+18,sy+18,5,sh-36);
+    text(ctx,item[0],x+36,sy+38,15,"#bcaec9","bold");
+    fitText(ctx,item[1],x+36,sy+79,sw-55,25,"#fff");
+  });
+
+  text(ctx,"SPECIAL PULLS",90,525,23,"#fff","bold");
+  const groups=groupedSpecials(hatches).slice(0,6);
+  const cardW=550,cardH=165,startX=90,startY=550,cardGap=18;
+  for(let i=0;i<6;i++){
+    const col=i%3,row=Math.floor(i/3);
+    const x=startX+col*(cardW+cardGap),y=startY+row*(cardH+18);
+    const g=groups[i];
+    rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff20");
+    if(!g){text(ctx,"No additional special pulls",x+25,y+55,19,"#a99bb8");continue}
+    const cardAccent=accentFor(g.hatch);
+    ctx.save();ctx.shadowColor=cardAccent;ctx.shadowBlur=18;
+    rounded(ctx,x,y,cardW,cardH,18,"#292137",cardAccent+"88");ctx.restore();
+    const id=g.hatch.raw?.icon||g.hatch.icon;
+    const img=id?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`):null;
+    if(img)ctx.drawImage(img,x+18,y+28,105,105);
+    else rounded(ctx,x+18,y+28,105,105,14,"#171321");
+    fitText(ctx,g.name,x+140,y+42,cardW-165,25,"#fff");
+    text(ctx,g.variant||"SPECIAL",x+140,y+72,15,cardAccent,"bold");
+    text(ctx,`Quantity: ${g.count}`,x+140,y+101,17,"#e8dff0");
+    const serials=g.serials.slice(0,5).map(n=>"#"+n).join(", ")||"Unavailable";
+    fitText(ctx,"Serials: "+serials,x+140,y+128,cardW-165,15,"#b9adc7","normal");
+    const value=g.values.length?g.values.reduce((a,b)=>a+b,0).toLocaleString():"Unavailable";
+    text(ctx,"Value: "+value,x+140,y+151,14,"#b9adc7");
+  }
+
+  rounded(ctx,90,930,1740,65,16,"#211a2d","#ffffff20");
+  const haul=topPets(hatches);
+  text(ctx,"TOP HAUL",115,970,17,accent,"bold");
+  text(ctx,haul[0]?`${haul[0].name} ×${haul[0].count}`:"—",300,970,19,"#fff","bold");
+  text(ctx,haul[1]?`${haul[1].name} ×${haul[1].count}`:"—",900,970,19,"#fff","bold");
+  text(ctx,"SNOT HATCH TRACKER",1510,970,17,"#c9bbd5","bold");
+  return canvas;
+}
+async function exportPNG(kind,button){
+  const member=kind==="member"
+    ?data.members.find(m=>String(m.user_id)===$("memberSelect").value):null;
+  if(kind==="member"&&!member){alert("Choose a member first.");return}
+  const hatches=kind==="member"?memberHatches(member):filtered(data.hatches);
+  if(!hatches.length){alert("There are no hatches to export for this selection.");return}
+  const old=button.textContent;
+  button.disabled=true;button.textContent="Creating PNG...";
+  try{
+    const canvas=await drawInfographic(kind,member,hatches);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+    if(!blob)throw new Error("PNG creation failed");
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url;
+    a.download=kind==="member"
+      ?`SNOT-${member.username}-recap.png`
+      :"SNOT-clan-recap.png";
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),3000);
+  }catch(error){
+    console.error(error);alert("PNG export failed: "+error.message);
+  }finally{
+    button.disabled=false;button.textContent=old;
+  }
+}
 async function loadData(){
   try{
     const response=await fetch("/api/data",{cache:"no-store"});
     if(!response.ok)throw new Error("HTTP "+response.status);
-
     const result=await response.json();
-    if(!result.ok)throw new Error(result.error||"Could not load data.");
-
+    if(!result.ok)throw new Error(result.error||"Could not load data");
     data.members=result.members||[];
-
     data.hatches=(result.hatches||[]).map(h=>{
-      if(typeof h.raw==="string"){
-        try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}
-      }
-      h.raw=h.raw||{};
-      return h;
+      if(typeof h.raw==="string"){try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}}
+      h.raw=h.raw||{};return h;
     });
-
-    $("memberSelect").innerHTML=
-      '<option value="">Choose a member...</option>'+
-      data.members.map(m=>`
-        <option value="${escapeHTML(m.user_id)}">
-          ${escapeHTML(m.display_name||m.username)} (@${escapeHTML(m.username)})
-        </option>
-      `).join("");
-
-    renderClan();
-    renderMember();
-
-  }catch(error){
-    $("status").textContent="Could not load tracker data: "+error.message;
-  }
+    $("memberSelect").innerHTML='<option value="">Choose a member...</option>'+
+      data.members.map(m=>`<option value="${esc(m.user_id)}">${esc(m.display_name||m.username)} (@${esc(m.username)})</option>`).join("");
+    renderClan();renderMember();
+  }catch(error){$("status").textContent="Could not load tracker data: "+error.message}
 }
-
 loadData();
 </script>
 </body>
