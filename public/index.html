@@ -80,7 +80,7 @@ button:disabled{opacity:.5;cursor:wait}
 .pet-image.small{width:44px;height:44px}
 .pet-placeholder{
   display:grid;place-items:center;color:var(--muted);
-  font-size:10px;text-align:center;
+  font-size:10px;text-align:center
 }
 .hidden{display:none!important}
 .notice{
@@ -227,7 +227,7 @@ function rarityOf(h){
   return String(h.rarity||h.raw?.rarity||"").toLowerCase();
 }
 
-/* Use the numeric icon ID to request an official Roblox thumbnail. */
+/* Pet images now load through the Cloudflare Worker proxy. */
 function petImage(h,small=false){
   const id=h.raw?.icon||h.icon;
   const size=small?"small":"";
@@ -246,7 +246,7 @@ function petImage(h,small=false){
   >`;
 }
 
-/* Resolve Roblox asset IDs into actual thumbnail image URLs. */
+/* Fetch images from our own Worker instead of Roblox directly. */
 async function resolvePetImages(){
   const images=[...document.querySelectorAll("img[data-asset-id]")];
 
@@ -255,49 +255,22 @@ async function resolvePetImages(){
     if(!id||!img.isConnected)return;
 
     if(!thumbnailCache[id]){
-      thumbnailCache[id]=(async()=>{
-        const url=new URL("https://thumbnails.roblox.com/v1/assets");
-        url.searchParams.set("assetIds",id);
-        url.searchParams.set("returnPolicy","PlaceHolder");
-        url.searchParams.set("size","150x150");
-        url.searchParams.set("format","Png");
-        url.searchParams.set("isCircular","false");
-
-        const response=await fetch(url.toString());
-        if(!response.ok){
-          throw new Error("Roblox thumbnail request failed: "+response.status);
-        }
-
-        const result=await response.json();
-        const item=result.data?.[0];
-
-        if(item?.state!=="Completed"||!item.imageUrl){
-          throw new Error("Roblox thumbnail unavailable for asset "+id);
-        }
-
-        return item.imageUrl;
-      })().catch(error=>{
-        console.warn("Pet image could not be loaded:",id,error);
-        return "";
-      });
+      thumbnailCache[id]=`/api/pet-image?assetId=${encodeURIComponent(id)}`;
     }
 
-    const imageUrl=await thumbnailCache[id];
+    const imageUrl=thumbnailCache[id];
 
-    if(imageUrl&&img.isConnected){
-      img.src=imageUrl;
-      img.onerror=()=>{
-        img.replaceWith(Object.assign(document.createElement("div"),{
-          className:"pet-image pet-placeholder",
-          textContent:"Image unavailable"
-        }));
-      };
-    }else if(img.isConnected){
+    if(img.dataset.loaded==="true")return;
+
+    img.dataset.loaded="true";
+    img.src=imageUrl;
+
+    img.onerror=()=>{
       img.replaceWith(Object.assign(document.createElement("div"),{
         className:"pet-image pet-placeholder",
         textContent:"Image unavailable"
       }));
-    }
+    };
   }));
 }
 
@@ -564,7 +537,7 @@ async function exportPNG(elementId,fileName,button){
 
     const images=[...element.querySelectorAll("img")];
     await Promise.all(images.map(img=>{
-      if(img.complete)return Promise.resolve();
+      if(img.complete&&img.naturalWidth>0)return Promise.resolve();
       return new Promise(resolve=>{
         img.onload=resolve;
         img.onerror=resolve;
