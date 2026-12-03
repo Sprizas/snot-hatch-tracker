@@ -224,7 +224,6 @@ async function handleTestHatchCommand(interaction, env, ctx) {
     return discordReply("Couldn't identify your Discord account.", true);
   }
 
-  // Acknowledge immediately; send the test notification in the background.
   ctx.waitUntil((async () => {
     try {
       const linked = await env.DB.prepare(`
@@ -652,7 +651,7 @@ function findPetValue(items, hatch) {
 function formatMultiplier(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return null;
-  return `${Number(number.toFixed(2)).toLocaleString("en-US")}x`;
+  return `${Math.ceil(number).toLocaleString("en-US")}x`;
 }
 
 function formatChance(value) {
@@ -730,10 +729,8 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
 
   if (valueItem) {
     const rap = formatValue(valueItem.rap);
-    const ex = formatValue(valueItem.ex);
 
     if (rap) fields.push({ name: "Trading Value (RAP)", value: rap, inline: true });
-    if (ex) fields.push({ name: "EX", value: ex, inline: true });
   }
 
   const mutations = getHatchMutations(raw, hatch);
