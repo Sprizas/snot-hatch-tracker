@@ -2,6 +2,7 @@
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const DISCORD_CHANNEL_ID = "1578048177167273987";
+const PUBLIC_BASE_URL = "https://snot-hatch-tracker.sprizas15.workers.dev";
 
 export default {
   async fetch(request, env) {
@@ -216,7 +217,6 @@ async function handleLinkCommand(interaction, env) {
   }
 
   try {
-    // A Discord account that is already linked must unlink first.
     const discordLink = await env.DB.prepare(`
       SELECT username FROM discord_links
       WHERE discord_id = ?
@@ -301,7 +301,6 @@ async function handleUnlinkCommand(interaction, env) {
   }
 }
 
-// Public Discord response
 function discordReply(content) {
   return json({
     type: 4,
@@ -496,6 +495,188 @@ function parseHatch(h) {
   return { ...h, raw };
 }
 
+async function fetchValueItems() {
+  try {
+    const valuesUrl = new URL(API_BASE);
+    valuesUrl.searchParams.set("r", "values");
+
+    const response = await fetch(valuesUrl, {
+      headers: { "Accept": "application/json" }
+    });
+
+    if (!response.ok) throw new Error(`Values API returned HTTP ${response.status}`);
+
+    const result = await response.json();
+    if (!result.ok || !Array.isArray(result.items)) {
+      throw new Error("Unexpected values API response.");
+    }
+
+    return result.items;
+  } catch (error) {
+    console.error("Could not fetch pet values:", error.message);
+    return [];
+  }
+}
+
+function findPetValue(items, hatch) {
+  const raw = hatch.raw || {};
+  const exactName = String(raw.pretty || hatch.pretty || hatch.pet || "").trim();
+
+  if (!exactName) return null;
+
+  // Match the exact pet/variant name. Never substitute a base pet's value.
+  return items.find(item =>
+    item.k === `P:${exactName}` ||
+    (item.name === exactName && item.cat === "Unique")
+  ) || null;
+}
+
+function formatMultiplier(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return `${Number(number.toFixed(2)).toLocaleString("en-US")}x`;
+}
+
+function formatChance(value) {
+  const chance = Number(value);
+  if (!Number.isFinite(chance) || chance <= 0) return null;
+
+  const denominator = 1 / chance;
+  if (denominator >= 1) {
+    return `1 in ${Math.round(denominator).toLocaleString("en-US")}`;
+  }
+
+  return `${(chance * 100).toLocaleString("en-US", {
+    maximumFractionDigits: 6
+  })}%`;
+}
+
+function formatValue(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+
+  return number.toLocaleString("en-US", {
+    maximumFractionDigits: 2
+  });
+}
+
+function getHatchMutations(raw, hatch) {
+  const mutations = [];
+
+  if (raw.aura === true) mutations.push("Aura");
+
+  if (raw.dust !== null && raw.dust !== undefined && raw.dust !== false && raw.dust !== "") {
+    mutations.push(`Dust: ${String(raw.dust)}`);
+  }
+
+  const petName = String(hatch.pet || "").trim();
+  const prettyName = String(raw.pretty || hatch.pretty || "").trim();
+
+  if (prettyName && petName && prettyName !== petName) {
+    mutations.push(prettyName);
+  }
+
+  return mutations.length ? mutations.join(", ") : null;
+}
+
+async function sendHatchNotification(env, hatch, discordId, valueItems) {
+  if (!env.DISCORD_BOT_TOKEN) {
+    throw new Error("DISCORD_BOT_TOKEN is not configured.");
+  }
+
+  const raw = hatch.raw || {};
+  const valueItem = findPetValue(valueItems, hatch);
+
+  const fields = [];
+
+  if (hatch.rarity) {
+    fields.push({ name: "Rarity", value: String(hatch.rarity), inline: true });
+  }
+
+  if (hatch.serial !== null && hatch.serial !== undefined) {
+    fields.push({ name: "Serial", value: `#${hatch.serial}`, inline: true });
+  }
+
+  if (hatch.source) {
+    fields.push({ name: "Egg", value: String(hatch.source), inline: true });
+  }
+
+  const luck = formatMultiplier(raw.luck);
+  if (luck) fields.push({ name: "Luck", value: luck, inline: true });
+
+  const secretLuck = formatMultiplier(raw.sluck);
+  if (secretLuck) fields.push({ name: "Secret Luck", value: secretLuck, inline: true });
+
+  const chance = formatChance(raw.chance ?? hatch.chance);
+  if (chance) fields.push({ name: "Hatch Chance", value: chance, inline: true });
+
+  if (valueItem) {
+    const rap = formatValue(valueItem.rap);
+    const ex = formatValue(valueItem.ex);
+
+    if (rap) fields.push({ name: "Trading Value (RAP)", value: rap, inline: true });
+    if (ex) fields.push({ name: "EX", value: ex, inline: true });
+  }
+
+  const mutations = getHatchMutations(raw, hatch);
+  if (mutations) {
+    fields.push({ name: "Variant / Mutation", value: mutations, inline: false });
+  }
+
+  const eggsOpened = Number(raw.opened);
+  if (Number.isFinite(eggsOpened) && eggsOpened > 0) {
+    fields.push({
+      name: raw.opened_label || "Eggs Opened",
+      value: eggsOpened.toLocaleString("en-US"),
+      inline: true
+    });
+  }
+
+  const assetId = raw.icon;
+  const imageUrl = assetId && /^\d+$/.test(String(assetId))
+    ? `${PUBLIC_BASE_URL}/api/pet-image?assetId=${encodeURIComponent(assetId)}`
+    : null;
+
+  const playerName = hatch.display_name || hatch.username || "Unknown player";
+  const mention = discordId ? `<@${discordId}>` : `**${playerName}**`;
+
+  const embed = {
+    title: `New Hatch: ${hatch.pretty || hatch.pet || "Unknown Pet"}`,
+    description: `**Player:** ${mention}\n**Roblox:** ${hatch.username || "Unknown"}`,
+    color: 0xF1C40F,
+    fields,
+    timestamp: new Date(Number(hatch.hatched_at) * 1000).toISOString(),
+    footer: { text: "SNOT Hatch Tracker" }
+  };
+
+  if (imageUrl) embed.image = { url: imageUrl };
+
+  const response = await fetch(
+    `https://discord.com/api/v10/channels/${DISCORD_CHANNEL_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        "Authorization": `Bot ${env.DISCORD_BOT_TOKEN}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        content: discordId ? `<@${discordId}>` : `New hatch by ${playerName}!`,
+        embeds: [embed],
+        allowed_mentions: discordId
+          ? { parse: [], users: [discordId] }
+          : { parse: [] }
+      })
+    }
+  );
+
+  if (!response.ok) {
+    const details = await response.text();
+    throw new Error(`Discord notification failed (${response.status}): ${details.slice(0, 500)}`);
+  }
+
+  return true;
+}
+
 async function collect(env) {
   const clanResponse = await fetch(`${API_BASE}?r=clan&id=${CLAN_ID}`);
   if (!clanResponse.ok) throw new Error("Clan API request failed");
@@ -505,7 +686,24 @@ async function collect(env) {
     throw new Error("Unexpected clan API response");
   }
 
+  const [valueItems, linksResult] = await Promise.all([
+    fetchValueItems(),
+    env.DB.prepare(`
+      SELECT user_id, discord_id
+      FROM discord_links
+    `).all()
+  ]);
+
+  const discordLinks = new Map(
+    (linksResult.results || []).map(link => [
+      String(link.user_id),
+      String(link.discord_id)
+    ])
+  );
+
   let savedHatches = 0;
+  let notificationsSent = 0;
+  const notificationErrors = [];
   const failedMembers = [];
 
   for (const member of clanData.clan.members) {
@@ -536,36 +734,72 @@ async function collect(env) {
         throw new Error("Unexpected hatch API response");
       }
 
-      const statements = data.list
-        .filter(h => h.id && Number.isFinite(Number(h.at)))
-        .map(h => env.DB.prepare(`
-          INSERT OR IGNORE INTO hatches (
-            id, user_id, username, display_name,
-            pet, pretty, rarity, serial, source,
-            chance, hatched_at, raw_json
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          String(h.id),
-          String(h.uid ?? member.u),
-          h.name || username,
-          h.display || member.d || username,
-          h.pet ?? null,
-          h.pretty ?? null,
-          h.rarity ?? null,
-          h.serial == null ? null : Number(h.serial),
-          h.source ?? null,
-          h.chance == null ? null : String(h.chance),
-          Number(h.at),
-          JSON.stringify(h)
-        ));
+      const newHatches = data.list.filter(h =>
+        h.id && Number.isFinite(Number(h.at))
+      );
+
+      const statements = newHatches.map(h => env.DB.prepare(`
+        INSERT OR IGNORE INTO hatches (
+          id, user_id, username, display_name,
+          pet, pretty, rarity, serial, source,
+          chance, hatched_at, raw_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        String(h.id),
+        String(h.uid ?? member.u),
+        h.name || username,
+        h.display || member.d || username,
+        h.pet ?? null,
+        h.pretty ?? null,
+        h.rarity ?? null,
+        h.serial == null ? null : Number(h.serial),
+        h.source ?? null,
+        h.chance == null ? null : String(h.chance),
+        Number(h.at),
+        JSON.stringify(h)
+      ));
 
       for (let i = 0; i < statements.length; i += 50) {
+        const batchHatches = newHatches.slice(i, i + 50);
         const results = await env.DB.batch(statements.slice(i, i + 50));
-        savedHatches += results.reduce(
-          (sum, result) => sum + (result.meta?.changes || 0),
-          0
-        );
+
+        for (let j = 0; j < results.length; j++) {
+          const changes = results[j].meta?.changes || 0;
+          if (!changes) continue;
+
+          savedHatches++;
+
+          const sourceHatch = batchHatches[j];
+          const hatch = parseHatch({
+            id: String(sourceHatch.id),
+            user_id: String(sourceHatch.uid ?? member.u),
+            username: sourceHatch.name || username,
+            display_name: sourceHatch.display || member.d || username,
+            pet: sourceHatch.pet ?? null,
+            pretty: sourceHatch.pretty ?? null,
+            rarity: sourceHatch.rarity ?? null,
+            serial: sourceHatch.serial ?? null,
+            source: sourceHatch.source ?? null,
+            chance: sourceHatch.chance ?? null,
+            hatched_at: Number(sourceHatch.at),
+            raw_json: JSON.stringify(sourceHatch)
+          });
+
+          const linkedDiscordId = discordLinks.get(String(hatch.user_id)) || null;
+
+          try {
+            await sendHatchNotification(env, hatch, linkedDiscordId, valueItems);
+            notificationsSent++;
+          } catch (error) {
+            notificationErrors.push({
+              username: hatch.username,
+              pet: hatch.pretty || hatch.pet,
+              error: error.message
+            });
+            console.error("Hatch notification error:", error.message);
+          }
+        }
       }
     } catch (error) {
       failedMembers.push({ username, error: error.message });
@@ -576,6 +810,8 @@ async function collect(env) {
     clan: clanData.clan.name,
     membersFound: clanData.clan.members.length,
     newHatchesSaved: savedHatches,
+    notificationsSent,
+    notificationErrors,
     failedMembers,
     completedAt: new Date().toISOString()
   };
