@@ -6,6 +6,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // Roblox pet image proxy
+    if (url.pathname === "/api/pet-image") {
+      return getPetImage(url);
+    }
+
     if (url.pathname === "/health") {
       const members = await env.DB
         .prepare("SELECT COUNT(*) AS count FROM members")
@@ -54,7 +59,7 @@ export default {
       }
     }
 
-    // Search any player's hatch history
+    // Search player hatch history
     if (url.pathname === "/api/player") {
       const username = (url.searchParams.get("username") || "").trim();
 
@@ -150,6 +155,74 @@ export default {
     ctx.waitUntil(collect(env));
   }
 };
+
+// Fetch a Roblox thumbnail and return the actual image
+async function getPetImage(url) {
+  const assetId = url.searchParams.get("assetId");
+
+  if (!assetId || !/^\d+$/.test(assetId)) {
+    return json({ ok: false, error: "Invalid asset ID." }, 400);
+  }
+
+  try {
+    const thumbnailUrl = new URL(
+      "https://thumbnails.roblox.com/v1/assets"
+    );
+
+    thumbnailUrl.searchParams.set("assetIds", assetId);
+    thumbnailUrl.searchParams.set("returnPolicy", "PlaceHolder");
+    thumbnailUrl.searchParams.set("size", "150x150");
+    thumbnailUrl.searchParams.set("format", "Png");
+    thumbnailUrl.searchParams.set("isCircular", "false");
+
+    const thumbnailResponse = await fetch(thumbnailUrl);
+
+    if (!thumbnailResponse.ok) {
+      throw new Error(
+        `Roblox thumbnail API returned HTTP ${thumbnailResponse.status}`
+      );
+    }
+
+    const thumbnailData = await thumbnailResponse.json();
+    const thumbnail = thumbnailData.data?.[0];
+
+    if (!thumbnail?.imageUrl || thumbnail.state !== "Completed") {
+      return json({
+        ok: false,
+        error: "Roblox thumbnail is not ready.",
+        state: thumbnail?.state || "Unknown"
+      }, 404);
+    }
+
+    const imageUrl = new URL(thumbnail.imageUrl);
+
+    if (imageUrl.hostname !== "tr.rbxcdn.com") {
+      throw new Error("Unexpected image host.");
+    }
+
+    const imageResponse = await fetch(imageUrl);
+
+    if (!imageResponse.ok) {
+      throw new Error(
+        `Roblox image returned HTTP ${imageResponse.status}`
+      );
+    }
+
+    return new Response(imageResponse.body, {
+      status: 200,
+      headers: {
+        "Content-Type": imageResponse.headers.get("Content-Type") || "image/png",
+        "Cache-Control": "public, max-age=86400",
+        "Access-Control-Allow-Origin": "*"
+      }
+    });
+  } catch (error) {
+    return json({
+      ok: false,
+      error: error.message
+    }, 502);
+  }
+}
 
 function parseHatch(h) {
   let raw = {};
