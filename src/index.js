@@ -672,9 +672,7 @@ function formatValue(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return null;
 
-  return number.toLocaleString("en-US", {
-    maximumFractionDigits: 2
-  });
+  return Math.ceil(number).toLocaleString("en-US");
 }
 
 function getHatchMutations(raw, hatch) {
