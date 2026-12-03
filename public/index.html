@@ -171,12 +171,6 @@ function oddsOf(h){
   return Number(h?.raw?.pchance||h?.raw?.chance||h?.pchance||h?.chance||0);
 }
 
-/*
-  Value matching:
-  1. Match the hatch's displayed name exactly.
-  2. Only try the base pet name if the hatch has no visible variant.
-  3. Never replace a matched null RAP with the base pet's value.
-*/
 function hasVariant(h){
   const pretty=normalizeName(h.pretty||h.raw?.pretty||"");
   const pet=normalizeName(h.pet||h.raw?.pet||"");
@@ -212,7 +206,6 @@ function getPetValue(h){
     }
   }
 
-  // A variant must not inherit the base pet's value.
   if(hasVariant(h)){
     return {matched:false,value:null,item:null};
   }
@@ -236,8 +229,9 @@ function valueOf(h){
   return result.value!=null&&Number.isFinite(result.value)?result.value:null;
 }
 
+/* Always round trading values UP to the next whole number. */
 function formatNumber(n){
-  return Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2});
+  return Math.ceil(Number(n)||0).toLocaleString("en-US");
 }
 
 function formatValue(n){
@@ -763,7 +757,6 @@ async function exportPNG(kind,button){
   }
 }
 
-/* Load tracker data and the live Pets Universe values */
 async function loadData(){
   try{
     $("status").textContent="Loading hatch records and trading values...";
