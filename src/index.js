@@ -5,11 +5,11 @@ const DISCORD_CHANNEL_ID = "1578048177167273987";
 const PUBLIC_BASE_URL = "https://snot-hatch-tracker.sprizas15.workers.dev";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/discord/interactions" && request.method === "POST") {
-      return handleDiscordInteraction(request, env);
+      return handleDiscordInteraction(request, env, ctx);
     }
 
     if (url.pathname === "/discord/register" && request.method === "POST") {
@@ -170,7 +170,7 @@ function hexToBytes(hex) {
   return bytes;
 }
 
-async function handleDiscordInteraction(request, env) {
+async function handleDiscordInteraction(request, env, ctx) {
   const body = await request.text();
 
   const valid = await verifyDiscordRequest(request, body, env.DISCORD_PUBLIC_KEY);
@@ -196,11 +196,122 @@ async function handleDiscordInteraction(request, env) {
 
   if (command === "link") return handleLinkCommand(interaction, env);
   if (command === "unlink") return handleUnlinkCommand(interaction, env);
+  if (command === "test-hatch") return handleTestHatchCommand(interaction, env, ctx);
 
   return json({
     type: 4,
     data: { content: "Unknown command." }
   });
+}
+
+function isDiscordAdministrator(interaction) {
+  try {
+    const permissions = BigInt(interaction.member?.permissions || "0");
+    return (permissions & 8n) === 8n;
+  } catch {
+    return false;
+  }
+}
+
+async function handleTestHatchCommand(interaction, env, ctx) {
+  if (!isDiscordAdministrator(interaction)) {
+    return discordReply("Only server administrators can use this command.", true);
+  }
+
+  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
+
+  if (!discordId) {
+    return discordReply("Couldn't identify your Discord account.", true);
+  }
+
+  // Acknowledge immediately; send the test notification in the background.
+  ctx.waitUntil((async () => {
+    try {
+      const linked = await env.DB.prepare(`
+        SELECT user_id, username
+        FROM discord_links
+        WHERE discord_id = ?
+        LIMIT 1
+      `).bind(discordId).first();
+
+      const now = Math.floor(Date.now() / 1000);
+
+      const testHatch = {
+        id: `test-${crypto.randomUUID()}`,
+        user_id: linked ? String(linked.user_id) : "test-player",
+        username: linked?.username || "TestPlayer",
+        display_name: linked?.username || "Test Player",
+        pet: "Gravy Gobbler",
+        pretty: "Gravy Gobbler",
+        rarity: "Exclusive",
+        serial: 85,
+        source: "Harvest Egg",
+        chance: 5e-7,
+        hatched_at: now,
+        raw: {
+          luck: 890.29999429453,
+          sluck: 1.5,
+          opened: 25837487,
+          opened_label: "Total Eggs Opened",
+          icon: 129570554740446,
+          dust: null,
+          aura: false,
+          pretty: "Gravy Gobbler"
+        }
+      };
+
+      const valueItems = await fetchValueItems();
+
+      await sendHatchNotification(
+        env,
+        testHatch,
+        linked ? discordId : null,
+        valueItems
+      );
+
+      await editOriginalInteractionResponse(
+        interaction,
+        env,
+        linked
+          ? "Test hatch sent successfully! Your linked Discord account was pinged."
+          : "Test hatch sent successfully! No ping was included because your Discord account isn't linked with /link."
+      );
+    } catch (error) {
+      console.error("Test hatch failed:", error.message);
+
+      await editOriginalInteractionResponse(
+        interaction,
+        env,
+        `Test hatch failed: ${error.message}`
+      );
+    }
+  })());
+
+  return json({
+    type: 5,
+    data: { flags: 64 }
+  });
+}
+
+async function editOriginalInteractionResponse(interaction, env, content) {
+  if (!interaction.token || !env.DISCORD_APPLICATION_ID) return;
+
+  const response = await fetch(
+    `https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${interaction.token}/messages/@original`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content })
+    }
+  );
+
+  if (!response.ok) {
+    console.error(
+      "Could not update test command response:",
+      response.status,
+      (await response.text()).slice(0, 300)
+    );
+  }
 }
 
 async function handleLinkCommand(interaction, env) {
@@ -301,10 +412,13 @@ async function handleUnlinkCommand(interaction, env) {
   }
 }
 
-function discordReply(content) {
+function discordReply(content, ephemeral = false) {
   return json({
     type: 4,
-    data: { content }
+    data: {
+      content,
+      ...(ephemeral ? { flags: 64 } : {})
+    }
   });
 }
 
@@ -340,6 +454,11 @@ async function registerDiscordCommands(request, env) {
           {
             name: "unlink",
             description: "Unlink your Roblox account from Discord"
+          },
+          {
+            name: "test-hatch",
+            description: "Send a sample hatch notification (administrators only)",
+            default_member_permissions: "8"
           }
         ])
       }
@@ -357,7 +476,7 @@ async function registerDiscordCommands(request, env) {
 
     return json({
       ok: true,
-      message: "Discord /link and /unlink commands registered.",
+      message: "Discord /link, /unlink and /test-hatch commands registered.",
       commands: result
     });
   } catch (error) {
@@ -524,7 +643,6 @@ function findPetValue(items, hatch) {
 
   if (!exactName) return null;
 
-  // Match the exact pet/variant name. Never substitute a base pet's value.
   return items.find(item =>
     item.k === `P:${exactName}` ||
     (item.name === exactName && item.cat === "Unique")
