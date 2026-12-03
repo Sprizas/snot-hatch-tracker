@@ -18,8 +18,8 @@ enabled = false
 head_sampling_rate = 1
 persist = true
 
-[observability.logs.invocation_logs]
-enabled = true
+[observability.issue_detection]
+enabled = false
 
 [triggers]
 crons = ["*/15 * * * *"]
