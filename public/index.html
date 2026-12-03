@@ -8,14 +8,13 @@
 <style>
 :root{
   --bg:#100d19;--card:#1d1728;--inner:#292036;
-  --accent:#a855f7;--text:#fff;--muted:#b9adc7;
-  --border:#40334e;
+  --accent:#a855f7;--text:#fff;--muted:#b9adc7;--border:#40334e;
 }
 *{box-sizing:border-box}
 body{
   margin:0;color:var(--text);font-family:Arial,sans-serif;
   background:radial-gradient(ellipse at 15% 0%,#482344 0%,transparent 42%),
-             radial-gradient(ellipse at 90% 15%,#30204f 0%,transparent 40%),var(--bg);
+  radial-gradient(ellipse at 90% 15%,#30204f 0%,transparent 40%),var(--bg);
 }
 main{max-width:1150px;margin:auto;padding:24px 16px 50px}
 header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
@@ -59,6 +58,7 @@ button:disabled{opacity:.5;cursor:wait}
 .pill{display:inline-block;background:#382953;color:#e0caff;border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px}
 #status{margin:12px 0;color:var(--muted);font-size:13px}
 .history-section{margin-top:20px}
+.value-note{font-size:11px;color:var(--muted);margin-top:7px}
 @media(max-width:650px){
   h1{font-size:21px}
   .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -90,7 +90,7 @@ button:disabled{opacity:.5;cursor:wait}
   <button class="tab" onclick="showTab('members',this)">Members</button>
 </div>
 
-<div id="status">Loading hatch data...</div>
+<div id="status">Loading hatch and trading value data...</div>
 
 <section id="clan">
   <div class="export-row">
@@ -114,78 +114,209 @@ button:disabled{opacity:.5;cursor:wait}
 </main>
 
 <script>
-const data={members:[],hatches:[]};
+const data={members:[],hatches:[],values:[]};
 const $=id=>document.getElementById(id);
-const imageCache=new Map();
+let valueIndex=new Map();
 
 function esc(v){
   return String(v??"—").replace(/[&<>"']/g,c=>({
     "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
   })[c]);
 }
+
+function normalizeName(v){
+  return String(v??"")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g,"");
+}
+
 function showTab(name,button){
   ["clan","members"].forEach(id=>$(id).classList.toggle("hidden",id!==name));
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
   button.classList.add("active");
 }
+
 function resetDates(){
-  $("startDate").value="";$("endDate").value="";
-  renderClan();renderMember();
+  $("startDate").value="";
+  $("endDate").value="";
+  renderClan();
+  renderMember();
 }
+
 function filtered(hatches){
-  const start=$("startDate").value?new Date($("startDate").value+"T00:00:00").getTime()/1000:0;
-  const end=$("endDate").value?new Date($("endDate").value+"T23:59:59").getTime()/1000:Infinity;
-  return hatches.filter(h=>Number(h.hatched_at)>=start&&Number(h.hatched_at)<=end);
+  const start=$("startDate").value
+    ?new Date($("startDate").value+"T00:00:00").getTime()/1000:0;
+  const end=$("endDate").value
+    ?new Date($("endDate").value+"T23:59:59").getTime()/1000:Infinity;
+  return hatches.filter(h=>{
+    const time=Number(h.hatched_at??h.at??0);
+    return time>=start&&time<=end;
+  });
 }
-function nameOf(h){return h.pretty||h.pet||h.raw?.pretty||h.raw?.pet||"Unknown pet"}
-function rarityOf(h){return String(h.rarity||h.raw?.rarity||"").toLowerCase()}
-function luckOf(h){return Number(h?.raw?.luck||h?.raw?.sluck||0)}
-function oddsOf(h){return Number(h?.raw?.pchance||h?.raw?.chance||0)}
+
+function nameOf(h){
+  return h.pretty||h.pet||h.raw?.pretty||h.raw?.pet||"Unknown pet";
+}
+
+function rarityOf(h){
+  return String(h.rarity||h.raw?.rarity||"").toLowerCase();
+}
+
+function luckOf(h){
+  return Number(h?.raw?.luck||h?.raw?.sluck||h?.luck||0);
+}
+
+function oddsOf(h){
+  return Number(h?.raw?.pchance||h?.raw?.chance||h?.pchance||h?.chance||0);
+}
+
+/*
+  Value matching:
+  1. Match the hatch's displayed name exactly.
+  2. Only try the base pet name if the hatch has no visible variant.
+  3. Never replace a matched null RAP with the base pet's value.
+*/
+function hasVariant(h){
+  const pretty=normalizeName(h.pretty||h.raw?.pretty||"");
+  const pet=normalizeName(h.pet||h.raw?.pet||"");
+  const rarity=String(h.rarity||h.raw?.rarity||"").toLowerCase();
+  const aura=h.raw?.aura;
+  const mutation=h.raw?.mutation;
+  return Boolean(
+    (pretty&&pet&&pretty!==pet) ||
+    mutation ||
+    aura ||
+    /rainbow|golden|diamond|shiny|big|huge|titanic|mutant/.test(
+      [h.pretty,h.pet,h.raw?.pretty,h.raw?.pet,rarity].join(" ").toLowerCase()
+    )
+  );
+}
+
+function getPetValue(h){
+  const candidates=[
+    h.pretty,
+    h.raw?.pretty,
+    h.pet,
+    h.raw?.pet
+  ].filter(Boolean);
+
+  for(const candidate of candidates){
+    const item=valueIndex.get(normalizeName(candidate));
+    if(item){
+      return {
+        matched:true,
+        value:item.rap==null?null:Number(item.rap),
+        item
+      };
+    }
+  }
+
+  // A variant must not inherit the base pet's value.
+  if(hasVariant(h)){
+    return {matched:false,value:null,item:null};
+  }
+
+  const base=h.pet||h.raw?.pet;
+  const item=base?valueIndex.get(normalizeName(base)):null;
+
+  if(item){
+    return {
+      matched:true,
+      value:item.rap==null?null:Number(item.rap),
+      item
+    };
+  }
+
+  return {matched:false,value:null,item:null};
+}
+
+function valueOf(h){
+  const result=getPetValue(h);
+  return result.value!=null&&Number.isFinite(result.value)?result.value:null;
+}
+
+function formatNumber(n){
+  return Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2});
+}
+
+function formatValue(n){
+  return n==null?"Unavailable":formatNumber(n);
+}
+
+function valueSummary(hatches){
+  let total=0,known=0,unavailable=0;
+  hatches.forEach(h=>{
+    const v=valueOf(h);
+    if(v==null)unavailable++;
+    else{
+      total+=v;
+      known++;
+    }
+  });
+  return {total,known,unavailable};
+}
+
 function specialPull(h){
-  const text=[h.pretty,h.pet,h.rarity,h.raw?.aura,h.raw?.mutation].join(" ").toLowerCase();
-  return /secret|exclusive|diamond|gold|mutation/.test(text);
+  const text=[
+    h.pretty,h.pet,h.rarity,h.raw?.aura,h.raw?.mutation
+  ].join(" ").toLowerCase();
+  return /secret|exclusive|diamond|gold|mutation|rainbow/.test(text);
 }
+
 function formatOdds(h){
   const n=oddsOf(h);
   if(!n)return "—";
   if(n<1)return "1 in "+Math.round(1/n).toLocaleString();
   return String(n);
 }
-function formatValue(h){
-  const v=h.raw?.trading_value??h.raw?.value??h.raw?.tradeValue;
-  return v==null?"Unavailable":Number(v).toLocaleString();
-}
+
 function petImage(h,small=false){
   const id=h?.raw?.icon||h?.icon;
-  if(!id||!/^\d+$/.test(String(id)))return '<div class="pet-image pet-placeholder">No image</div>';
+  if(!id||!/^\d+$/.test(String(id))){
+    return '<div class="pet-image pet-placeholder">No image</div>';
+  }
   return `<img class="pet-image ${small?"small":""}" data-asset-id="${esc(id)}" alt="${esc(nameOf(h))}">`;
 }
+
 function resolveImages(root){
   root.querySelectorAll("img[data-asset-id]").forEach(img=>{
     const id=img.dataset.assetId;
     if(!id||img.dataset.loaded)return;
     img.dataset.loaded="1";
     img.src="/api/pet-image?assetId="+encodeURIComponent(id);
-    img.onerror=()=>{img.replaceWith(Object.assign(document.createElement("div"),{className:"pet-image pet-placeholder",textContent:"Image unavailable"}))};
+    img.onerror=()=>{
+      const fallback=document.createElement("div");
+      fallback.className="pet-image pet-placeholder";
+      fallback.textContent="Image unavailable";
+      img.replaceWith(fallback);
+    };
   });
 }
+
 function getStats(hatches){
   const rarest=hatches.reduce((best,h)=>{
     const n=oddsOf(h),old=oddsOf(best);
     return n>0&&(!best||old===0||n<old)?h:best;
   },null);
-  const luckiest=hatches.reduce((best,h)=>luckOf(h)>luckOf(best)?h:best,null);
+
+  const luckiest=hatches.reduce((best,h)=>
+    luckOf(h)>luckOf(best)?h:best,null);
+
   return {
     total:hatches.length,
     secrets:hatches.filter(h=>rarityOf(h).includes("secret")).length,
     exclusives:hatches.filter(h=>rarityOf(h).includes("exclusive")).length,
     rarest,luckiest,
-    specials:hatches.filter(specialPull)
+    specials:hatches.filter(specialPull),
+    values:valueSummary(hatches)
   };
 }
+
 function stat(label,value){
   return `<div class="stat"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
 }
+
 function topPets(hatches){
   const map=new Map();
   hatches.forEach(h=>{
@@ -195,104 +326,202 @@ function topPets(hatches){
   });
   return [...map.values()].sort((a,b)=>b.count-a.count).slice(0,2);
 }
+
 function groupedSpecials(hatches){
   const groups=new Map();
   hatches.filter(specialPull).forEach(h=>{
-    const variant=[h.rarity,h.raw?.mutation,h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" ");
+    const variant=[
+      h.rarity,h.raw?.mutation,
+      h.raw?.aura===true?"Aura":h.raw?.aura
+    ].filter(Boolean).join(" ");
     const key=[nameOf(h),variant].join("|");
-    if(!groups.has(key))groups.set(key,{hatch:h,name:nameOf(h),variant,count:0,serials:[],members:new Set(),values:[]});
+
+    if(!groups.has(key)){
+      groups.set(key,{
+        hatch:h,name:nameOf(h),variant,count:0,
+        serials:[],members:new Set(),values:0,knownValues:0
+      });
+    }
+
     const g=groups.get(key);
     g.count++;
+
     const serial=h.serial??h.raw?.serial;
     if(serial!=null)g.serials.push(serial);
+
     if(h.username)g.members.add(h.username);
-    const value=h.raw?.trading_value??h.raw?.value??h.raw?.tradeValue;
-    if(value!=null&&Number.isFinite(Number(value)))g.values.push(Number(value));
+
+    const v=valueOf(h);
+    if(v!=null){
+      g.values+=v;
+      g.knownValues++;
+    }
   });
+
   return [...groups.values()].sort((a,b)=>b.count-a.count);
 }
+
 function dateRangeLabel(){
   const a=$("startDate").value,b=$("endDate").value;
   if(!a&&!b)return "ALL TIME";
   return `${a||"Beginning"} — ${b||"Present"}`;
 }
+
 function pullHTML(h,memberLabel=""){
-  const variant=[h.pretty,h.rarity,h.raw?.mutation,h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" · ");
-  return `<div class="pull">${petImage(h)}<div class="pull-info">
-    <strong>${esc(nameOf(h))}</strong><span class="pill">${esc(variant||"Hatch")}</span>
-    <div class="muted">Serial #${esc(h.serial??h.raw?.serial??"—")}${memberLabel?" · "+esc(memberLabel):""}</div>
-  </div></div>`;
+  const variant=[
+    h.pretty,h.rarity,h.raw?.mutation,
+    h.raw?.aura===true?"Aura":h.raw?.aura
+  ].filter(Boolean).join(" · ");
+
+  const v=valueOf(h);
+  return `<div class="pull">
+    ${petImage(h)}
+    <div class="pull-info">
+      <strong>${esc(nameOf(h))}</strong>
+      <span class="pill">${esc(variant||"Hatch")}</span>
+      <div class="muted">
+        Serial #${esc(h.serial??h.raw?.serial??"—")}
+        ${memberLabel?" · "+esc(memberLabel):""}
+      </div>
+      <div class="muted">Trading value: ${esc(formatValue(v))}</div>
+    </div>
+  </div>`;
 }
+
 function statsHTML(s){
   return `<div class="stats">
     ${stat("Secrets",s.secrets)}
     ${stat("Exclusives",s.exclusives)}
-    ${stat("Trading Value","Unavailable")}
+    ${stat("Total Trading Value",formatNumber(s.values.total))}
     ${stat("Rarest Pull",s.rarest?nameOf(s.rarest):"—")}
     ${stat("Best Luck",s.luckiest?luckOf(s.luckiest):"—")}
-    ${stat("Total Eggs",s.total.toLocaleString())}
+    ${stat("Total Hatches",s.total.toLocaleString())}
+  </div>
+  <div class="value-note">
+    ${s.values.known.toLocaleString()} valued hatches ·
+    ${s.values.unavailable.toLocaleString()} unavailable values.
+    Totals include only known RAP values.
   </div>`;
 }
+
 function haulHTML(hatches){
-  return topPets(hatches).map(p=>`<div class="pull">${petImage(p.hatch,true)}
-    <div class="pull-info"><strong>${esc(p.name)}</strong><span class="muted">×${p.count.toLocaleString()}</span></div>
-  </div>`).join("")||'<div class="muted">No records found.</div>';
+  return topPets(hatches).map(p=>`
+    <div class="pull">
+      ${petImage(p.hatch,true)}
+      <div class="pull-info">
+        <strong>${esc(p.name)}</strong>
+        <span class="muted">×${p.count.toLocaleString()}</span>
+      </div>
+    </div>
+  `).join("")||'<div class="muted">No records found.</div>';
 }
+
 function renderClan(){
-  const hatches=filtered(data.hatches),s=getStats(hatches);
-  $("status").textContent=`${hatches.length.toLocaleString()} collected hatches · ${data.members.length} clan members`;
-  $("clanContent").innerHTML=`<div class="panel">
-    <h2>PIETSNOT · Clan recap</h2>${statsHTML(s)}
-    <div class="section-title">Rarest pull</div>
-    ${s.rarest?pullHTML(s.rarest,s.rarest.display_name||s.rarest.username):'<div class="muted">No records</div>'}
-    <div class="muted">Odds: ${esc(formatOdds(s.rarest))} · Player: ${esc(s.rarest?.display_name||s.rarest?.username||"—")}</div>
-    <div class="section-title">Best luck</div>
-    <strong>${esc(s.luckiest?luckOf(s.luckiest):"—")}</strong>
-    <span class="muted"> · ${esc(s.luckiest?.display_name||s.luckiest?.username||"—")}</span>
-    <div class="section-title">Top 2 clan haul</div>${haulHTML(hatches)}
-    <div class="notice">Trading values and pet existing counts will display when verified data is available.</div>
-    <div class="section-title">Special pulls (${s.specials.length})</div>
-    ${s.specials.slice(0,100).map(h=>pullHTML(h,h.display_name||h.username)).join("")||'<div class="muted">No special pulls found.</div>'}
-  </div>`;
+  const hatches=filtered(data.hatches);
+  const s=getStats(hatches);
+
+  $("status").textContent=
+    `${hatches.length.toLocaleString()} collected hatches · `+
+    `${data.members.length} clan members · `+
+    `${data.values.length} trading value entries`;
+
+  $("clanContent").innerHTML=`
+    <div class="panel">
+      <h2>PIETSNOT · Clan recap</h2>
+      ${statsHTML(s)}
+
+      <div class="section-title">Rarest pull</div>
+      ${s.rarest?pullHTML(s.rarest,s.rarest.display_name||s.rarest.username):
+        '<div class="muted">No records</div>'}
+      <div class="muted">
+        Odds: ${esc(formatOdds(s.rarest))} ·
+        Player: ${esc(s.rarest?.display_name||s.rarest?.username||"—")}
+      </div>
+
+      <div class="section-title">Best luck</div>
+      <strong>${esc(s.luckiest?luckOf(s.luckiest):"—")}</strong>
+      <span class="muted">
+        · ${esc(s.luckiest?.display_name||s.luckiest?.username||"—")}
+      </span>
+
+      <div class="section-title">Top 2 clan haul</div>
+      ${haulHTML(hatches)}
+
+      <div class="section-title">Special pulls (${s.specials.length})</div>
+      ${s.specials.slice(0,100).map(h=>
+        pullHTML(h,h.display_name||h.username)
+      ).join("")||'<div class="muted">No special pulls found.</div>'}
+    </div>
+  `;
+
   resolveImages($("clanContent"));
 }
+
 function memberHatches(member){
-  return filtered(data.hatches.filter(h=>String(h.user_id)===String(member.user_id)));
+  return filtered(data.hatches.filter(h=>
+    String(h.user_id)===String(member.user_id)
+  ));
 }
+
 function memberRecapHTML(member){
-  const mine=memberHatches(member),s=getStats(mine);
+  const mine=memberHatches(member);
+  const s=getStats(mine);
   const avatar=`/api/avatar?userId=${encodeURIComponent(member.user_id)}`;
+
   return `<div class="member-card">
     <div style="display:flex;align-items:center;gap:13px;margin-bottom:16px">
-      <img src="${avatar}" alt="" onerror="this.style.display='none'" style="width:58px;height:58px;border-radius:50%;background:#34263f;object-fit:cover">
-      <div><h2>${esc(member.display_name||member.username)}</h2>
-      <div class="muted">@${esc(member.username)}</div></div>
+      <img src="${avatar}" alt=""
+        onerror="this.style.display='none'"
+        style="width:58px;height:58px;border-radius:50%;background:#34263f;object-fit:cover">
+      <div>
+        <h2>${esc(member.display_name||member.username)}</h2>
+        <div class="muted">@${esc(member.username)}</div>
+      </div>
     </div>
+
     ${statsHTML(s)}
+
     <div class="section-title">Rarest pull</div>
-    ${s.rarest?pullHTML(s.rarest):'<div class="muted">No records found.</div>'}
+    ${s.rarest?pullHTML(s.rarest):
+      '<div class="muted">No records found.</div>'}
+
     <div class="section-title">Special pulls (${s.specials.length})</div>
-    ${s.specials.map(h=>pullHTML(h)).join("")||'<div class="muted">No special pulls found.</div>'}
-    <div class="section-title">Top 2 haul</div>${haulHTML(mine)}
+    ${s.specials.map(h=>pullHTML(h)).join("")||
+      '<div class="muted">No special pulls found.</div>'}
+
+    <div class="section-title">Top 2 haul</div>
+    ${haulHTML(mine)}
+
     <div class="history-section">
       <div class="section-title">Full hatch history (${mine.length})</div>
-      ${mine.map(h=>pullHTML(h)).join("")||'<div class="muted">No hatch records collected yet.</div>'}
+      ${mine.map(h=>pullHTML(h)).join("")||
+        '<div class="muted">No hatch records collected yet.</div>'}
     </div>
   </div>`;
 }
+
 function renderMember(){
-  const member=data.members.find(m=>String(m.user_id)===$("memberSelect").value);
-  $("memberContent").innerHTML=member?memberRecapHTML(member):'<div class="notice">Choose a member to see their recap.</div>';
+  const member=data.members.find(m=>
+    String(m.user_id)===$("memberSelect").value
+  );
+
+  $("memberContent").innerHTML=member
+    ?memberRecapHTML(member)
+    :'<div class="notice">Choose a member to see their recap.</div>';
+
   resolveImages($("memberContent"));
 }
 
-/* Dedicated 1920 × 1080 infographic renderer */
+/* PNG export */
 const W=1920,H=1080;
+
 function rounded(ctx,x,y,w,h,r,fill,stroke){
-  ctx.beginPath();ctx.roundRect(x,y,w,h,r);
+  ctx.beginPath();
+  ctx.roundRect(x,y,w,h,r);
   if(fill){ctx.fillStyle=fill;ctx.fill()}
   if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}
 }
+
 function accentFor(h){
   const text=rarityOf(h)+" "+String(h?.raw?.mutation||"").toLowerCase();
   if(text.includes("diamond"))return "#35d7ff";
@@ -301,6 +530,7 @@ function accentFor(h){
   if(text.includes("secret"))return "#c084fc";
   return "#a855f7";
 }
+
 function loadImage(src){
   return new Promise(resolve=>{
     const img=new Image();
@@ -310,32 +540,28 @@ function loadImage(src){
     img.src=src;
   });
 }
+
 function text(ctx,value,x,y,size=24,color="#fff",weight="normal"){
   ctx.font=`${weight} ${size}px Arial`;
-  ctx.fillStyle=color;ctx.fillText(String(value??"—"),x,y);
+  ctx.fillStyle=color;
+  ctx.fillText(String(value??"—"),x,y);
 }
+
 function fitText(ctx,value,x,y,maxWidth,size=24,color="#fff",weight="bold"){
   let str=String(value??"—"),font=size;
   ctx.font=`${weight} ${font}px Arial`;
   while(ctx.measureText(str).width>maxWidth&&font>16){
-    font-=1;ctx.font=`${weight} ${font}px Arial`;
+    font--;
+    ctx.font=`${weight} ${font}px Arial`;
   }
-  ctx.fillStyle=color;ctx.fillText(str,x,y);
+  ctx.fillStyle=color;
+  ctx.fillText(str,x,y);
 }
-function wrapText(ctx,value,x,y,maxWidth,lineHeight,maxLines=2){
-  const words=String(value??"").split(/\s+/);let line="",lines=0;
-  for(const word of words){
-    const test=line?line+" "+word:word;
-    if(ctx.measureText(test).width>maxWidth&&line){
-      ctx.fillText(line,x,y+lines*lineHeight);lines++;line=word;
-      if(lines>=maxLines-1)break;
-    }else line=test;
-  }
-  if(lines<maxLines)ctx.fillText(line,x,y+lines*lineHeight);
-}
+
 async function drawInfographic(kind,member,hatches){
   const canvas=document.createElement("canvas");
-  canvas.width=W;canvas.height=H;
+  canvas.width=W;
+  canvas.height=H;
   const ctx=canvas.getContext("2d");
   const s=getStats(hatches);
   const accent=accentFor(s.rarest);
@@ -344,43 +570,61 @@ async function drawInfographic(kind,member,hatches){
   bg.addColorStop(0,"#17101d");
   bg.addColorStop(.52,"#20152b");
   bg.addColorStop(1,"#111322");
-  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=bg;
+  ctx.fillRect(0,0,W,H);
 
   const glow=ctx.createRadialGradient(180,60,10,180,60,850);
   glow.addColorStop(0,accent+"55");
   glow.addColorStop(1,"#17101d00");
-  ctx.fillStyle=glow;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=glow;
+  ctx.fillRect(0,0,W,H);
   rounded(ctx,35,30,1850,1020,30,"#171421ee","#ffffff25");
 
   let avatar=null;
-  if(member)avatar=await loadImage(`/api/avatar?userId=${encodeURIComponent(member.user_id)}`);
+  if(member){
+    avatar=await loadImage(
+      `/api/avatar?userId=${encodeURIComponent(member.user_id)}`
+    );
+  }
+
   if(avatar){
-    ctx.save();ctx.beginPath();ctx.arc(112,115,48,0,Math.PI*2);ctx.clip();
-    ctx.drawImage(avatar,64,67,96,96);ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(112,115,48,0,Math.PI*2);
+    ctx.clip();
+    ctx.drawImage(avatar,64,67,96,96);
+    ctx.restore();
   }else{
     rounded(ctx,64,67,96,96,24,accent);
-    text(ctx,member?(member.display_name||member.username).slice(0,1).toUpperCase():"S",96,132,48);
+    text(ctx,member?
+      (member.display_name||member.username).slice(0,1).toUpperCase():"S",
+      96,132,48);
   }
 
   text(ctx,"SNOT HATCH TRACKER",185,94,25,"#c9bbd5","bold");
-  fitText(ctx,member?(member.display_name||member.username):"PIETSNOT CLAN RECAP",185,150,950,54);
-  text(ctx,member?"@"+member.username:"CLAN-WIDE HATCH STATISTICS",185,185,21,"#b9adc7");
+  fitText(ctx,member?
+    (member.display_name||member.username):"PIETSNOT CLAN RECAP",
+    185,150,950,54);
+  text(ctx,member?"@"+member.username:"CLAN-WIDE HATCH STATISTICS",
+    185,185,21,"#b9adc7");
   text(ctx,dateRangeLabel(),1430,108,27,"#e8d9f5","bold");
   text(ctx,"PETS UNIVERSE",1430,148,19,"#a99bb8");
 
-  text(ctx,`${s.specials.length.toLocaleString()} RARE HATCHES`,70,245,58,"#fff","bold");
+  text(ctx,`${s.specials.length.toLocaleString()} RARE HATCHES`,
+    70,245,58,"#fff","bold");
   text(ctx,"HATCH RECAP",73,281,20,accent,"bold");
 
   const labels=[
     ["SECRETS",s.secrets.toLocaleString()],
     ["EXCLUSIVES",s.exclusives.toLocaleString()],
-    ["TRADING VALUE","Unavailable"],
+    ["TRADING VALUE",formatNumber(s.values.total)],
     ["RAREST PULL",s.rarest?nameOf(s.rarest):"—"],
     ["BEST LUCK",s.luckiest?String(luckOf(s.luckiest)):"—"],
-    ["TOTAL EGGS",s.total.toLocaleString()]
+    ["TOTAL HATCHES",s.total.toLocaleString()]
   ];
 
   const sx=70,sy=305,sw=570,sh=105,gapX=20,gapY=14;
+
   labels.forEach((item,i)=>{
     const col=i%3,row=Math.floor(i/3);
     const x=sx+col*(sw+gapX),y=sy+row*(sh+gapY);
@@ -394,36 +638,48 @@ async function drawInfographic(kind,member,hatches){
   text(ctx,"NOTABLE HATCHES",300,565,19,accent,"bold");
 
   const groups=groupedSpecials(hatches).slice(0,6);
-  const cardW=570,cardH=165,startX=70,startY=585,cardGapX=20,cardGapY=16;
+  const cardW=570,cardH=165,startX=70,startY=585;
+  const cardGapX=20,cardGapY=16;
 
   for(let i=0;i<6;i++){
     const col=i%3,row=Math.floor(i/3);
     const x=startX+col*(cardW+cardGapX);
     const y=startY+row*(cardH+cardGapY);
     const g=groups[i];
+
     rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff25");
+
     if(!g){
       text(ctx,"No additional special pulls",x+28,y+88,22,"#a99bb8");
       continue;
     }
 
     const cardAccent=accentFor(g.hatch);
-    ctx.save();ctx.shadowColor=cardAccent;ctx.shadowBlur=15;
+    ctx.save();
+    ctx.shadowColor=cardAccent;
+    ctx.shadowBlur=15;
     rounded(ctx,x,y,cardW,cardH,18,"#292137",cardAccent+"99");
     ctx.restore();
 
     const id=g.hatch.raw?.icon||g.hatch.icon;
-    const img=id?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`):null;
+    const img=id
+      ?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`)
+      :null;
+
     if(img)ctx.drawImage(img,x+20,y+23,120,120);
     else rounded(ctx,x+20,y+23,120,120,14,"#171321");
 
     fitText(ctx,g.name,x+160,y+42,cardW-185,32,"#fff");
     fitText(ctx,g.variant||"SPECIAL",x+160,y+74,cardW-185,21,cardAccent);
     text(ctx,`Quantity: ${g.count}`,x+160,y+108,23,"#e8dff0");
+
     const serials=g.serials.slice(0,5).map(n=>"#"+n).join(", ")||"Unavailable";
     fitText(ctx,"Serials: "+serials,x+160,y+137,cardW-185,19,"#b9adc7","normal");
-    const value=g.values.length?g.values.reduce((a,b)=>a+b,0).toLocaleString():"Unavailable";
-    text(ctx,"Value: "+value,x+160,y+158,17,"#b9adc7");
+
+    const groupValue=g.knownValues
+      ?formatNumber(g.values)+" ("+g.knownValues+" valued)"
+      :"Unavailable";
+    text(ctx,"Value: "+groupValue,x+160,y+158,17,"#b9adc7");
   }
 
   rounded(ctx,70,960,1760,65,16,"#211a2d","#ffffff25");
@@ -434,64 +690,150 @@ async function drawInfographic(kind,member,hatches){
     const p=haul[i];
     const x=i===0?285:900;
     if(!p)continue;
+
     const id=p.hatch?.raw?.icon||p.hatch?.icon;
-    const img=id?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`):null;
+    const img=id
+      ?await loadImage(`/api/pet-image?assetId=${encodeURIComponent(id)}`)
+      :null;
+
     if(img){
       ctx.save();
-      ctx.beginPath();ctx.roundRect(x,968,50,50,10);ctx.clip();
+      ctx.beginPath();
+      ctx.roundRect(x,968,50,50,10);
+      ctx.clip();
       ctx.drawImage(img,x,968,50,50);
       ctx.restore();
     }else{
       rounded(ctx,x,968,50,50,10,"#382953");
     }
+
     fitText(ctx,p.name,x+65,990,390,25,"#fff");
     text(ctx,`×${p.count.toLocaleString()}`,x+65,1015,20,"#c9bbd5","bold");
   }
+
   text(ctx,"SNOT HATCH TRACKER",1500,1002,19,"#c9bbd5","bold");
   return canvas;
 }
+
 async function exportPNG(kind,button){
   const member=kind==="member"
-    ?data.members.find(m=>String(m.user_id)===$("memberSelect").value):null;
-  if(kind==="member"&&!member){alert("Choose a member first.");return}
-  const hatches=kind==="member"?memberHatches(member):filtered(data.hatches);
-  if(!hatches.length){alert("There are no hatches to export for this selection.");return}
+    ?data.members.find(m=>String(m.user_id)===$("memberSelect").value)
+    :null;
+
+  if(kind==="member"&&!member){
+    alert("Choose a member first.");
+    return;
+  }
+
+  const hatches=kind==="member"
+    ?memberHatches(member)
+    :filtered(data.hatches);
+
+  if(!hatches.length){
+    alert("There are no hatches to export for this selection.");
+    return;
+  }
+
   const old=button.textContent;
-  button.disabled=true;button.textContent="Creating PNG...";
+  button.disabled=true;
+  button.textContent="Creating PNG...";
+
   try{
     const canvas=await drawInfographic(kind,member,hatches);
     const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
     if(!blob)throw new Error("PNG creation failed");
+
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
     a.href=url;
     a.download=kind==="member"
       ?`SNOT-${member.username}-recap.png`
       :"SNOT-clan-recap.png";
-    document.body.appendChild(a);a.click();a.remove();
+
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),3000);
   }catch(error){
-    console.error(error);alert("PNG export failed: "+error.message);
+    console.error(error);
+    alert("PNG export failed: "+error.message);
   }finally{
-    button.disabled=false;button.textContent=old;
+    button.disabled=false;
+    button.textContent=old;
   }
 }
+
+/* Load tracker data and the live Pets Universe values */
 async function loadData(){
   try{
-    const response=await fetch("/api/data",{cache:"no-store"});
-    if(!response.ok)throw new Error("HTTP "+response.status);
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||"Could not load data");
+    $("status").textContent="Loading hatch records and trading values...";
+
+    const [dataResponse,valuesResponse]=await Promise.all([
+      fetch("/api/data",{cache:"no-store"}),
+      fetch("/api/values",{cache:"no-store"})
+    ]);
+
+    if(!dataResponse.ok){
+      throw new Error("Hatch API HTTP "+dataResponse.status);
+    }
+    if(!valuesResponse.ok){
+      throw new Error("Trading values HTTP "+valuesResponse.status);
+    }
+
+    const result=await dataResponse.json();
+    const valuesResult=await valuesResponse.json();
+
+    if(!result.ok){
+      throw new Error(result.error||"Could not load hatch data");
+    }
+    if(!valuesResult.ok||!Array.isArray(valuesResult.items)){
+      throw new Error(valuesResult.error||"Trading values response is invalid");
+    }
+
     data.members=result.members||[];
     data.hatches=(result.hatches||[]).map(h=>{
-      if(typeof h.raw==="string"){try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}}
-      h.raw=h.raw||{};return h;
+      if(typeof h.raw==="string"){
+        try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}
+      }
+      h.raw=h.raw||{};
+      return h;
     });
-    $("memberSelect").innerHTML='<option value="">Choose a member...</option>'+
-      data.members.map(m=>`<option value="${esc(m.user_id)}">${esc(m.display_name||m.username)} (@${esc(m.username)})</option>`).join("");
-    renderClan();renderMember();
-  }catch(error){$("status").textContent="Could not load tracker data: "+error.message}
+
+    data.values=valuesResult.items;
+    valueIndex=new Map();
+
+    data.values.forEach(item=>{
+      if(item.name){
+        valueIndex.set(normalizeName(item.name),item);
+      }
+    });
+
+    $("memberSelect").innerHTML=
+      '<option value="">Choose a member...</option>'+
+      data.members.map(m=>
+        `<option value="${esc(m.user_id)}">`+
+        `${esc(m.display_name||m.username)} (@${esc(m.username)})</option>`
+      ).join("");
+
+    renderClan();
+    renderMember();
+
+    const updated=valuesResult.updated
+      ?new Date(valuesResult.updated*1000).toLocaleString()
+      :"Unknown";
+
+    $("status").textContent=
+      `${data.hatches.length.toLocaleString()} collected hatches · `+
+      `${data.members.length} clan members · `+
+      `${data.values.length} trading value entries · `+
+      `Values updated: ${updated}`;
+
+  }catch(error){
+    console.error(error);
+    $("status").textContent="Could not load tracker data: "+error.message;
+  }
 }
+
 loadData();
 </script>
 </body>
