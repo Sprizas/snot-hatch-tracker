@@ -6,9 +6,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Roblox pet image proxy
     if (url.pathname === "/api/pet-image") {
       return getPetImage(url);
+    }
+
+    if (url.pathname === "/api/avatar") {
+      return getAvatarImage(url);
     }
 
     if (url.pathname === "/health") {
@@ -28,7 +31,6 @@ export default {
       });
     }
 
-    // Existing clan data
     if (url.pathname === "/api/data") {
       try {
         const [members, hatches] = await Promise.all([
@@ -59,7 +61,6 @@ export default {
       }
     }
 
-    // Search player hatch history
     if (url.pathname === "/api/player") {
       const username = (url.searchParams.get("username") || "").trim();
 
@@ -119,7 +120,6 @@ export default {
       }
     }
 
-    // Existing manual sync
     if (url.pathname === "/sync" && request.method === "POST") {
       if (
         !env.ADMIN_TOKEN ||
@@ -139,7 +139,6 @@ export default {
       }
     }
 
-    // Serve dashboard
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
@@ -156,7 +155,7 @@ export default {
   }
 };
 
-// Fetch a Roblox thumbnail and return the actual image
+// Roblox pet thumbnail proxy
 async function getPetImage(url) {
   const assetId = url.searchParams.get("assetId");
 
@@ -194,34 +193,89 @@ async function getPetImage(url) {
       }, 404);
     }
 
-    const imageUrl = new URL(thumbnail.imageUrl);
-
-    if (imageUrl.hostname !== "tr.rbxcdn.com") {
-      throw new Error("Unexpected image host.");
-    }
-
-    const imageResponse = await fetch(imageUrl);
-
-    if (!imageResponse.ok) {
-      throw new Error(
-        `Roblox image returned HTTP ${imageResponse.status}`
-      );
-    }
-
-    return new Response(imageResponse.body, {
-      status: 200,
-      headers: {
-        "Content-Type": imageResponse.headers.get("Content-Type") || "image/png",
-        "Cache-Control": "public, max-age=86400",
-        "Access-Control-Allow-Origin": "*"
-      }
-    });
+    return fetchRobloxImage(thumbnail.imageUrl);
   } catch (error) {
     return json({
       ok: false,
       error: error.message
     }, 502);
   }
+}
+
+// Roblox user avatar thumbnail proxy
+async function getAvatarImage(url) {
+  const userId = url.searchParams.get("userId");
+
+  if (!userId || !/^\d+$/.test(userId)) {
+    return json({ ok: false, error: "Invalid Roblox user ID." }, 400);
+  }
+
+  try {
+    const thumbnailUrl = new URL(
+      "https://thumbnails.roblox.com/v1/users/avatar"
+    );
+
+    thumbnailUrl.searchParams.set("userIds", userId);
+    thumbnailUrl.searchParams.set("size", "150x150");
+    thumbnailUrl.searchParams.set("format", "Png");
+    thumbnailUrl.searchParams.set("isCircular", "false");
+
+    const thumbnailResponse = await fetch(thumbnailUrl);
+
+    if (!thumbnailResponse.ok) {
+      throw new Error(
+        `Roblox avatar API returned HTTP ${thumbnailResponse.status}`
+      );
+    }
+
+    const thumbnailData = await thumbnailResponse.json();
+    const thumbnail = thumbnailData.data?.[0];
+
+    if (!thumbnail?.imageUrl || thumbnail.state !== "Completed") {
+      return json({
+        ok: false,
+        error: "Roblox avatar is not ready.",
+        state: thumbnail?.state || "Unknown"
+      }, 404);
+    }
+
+    return fetchRobloxImage(thumbnail.imageUrl);
+  } catch (error) {
+    return json({
+      ok: false,
+      error: error.message
+    }, 502);
+  }
+}
+
+// Safely fetch an image from Roblox CDN
+async function fetchRobloxImage(imageUrl) {
+  const parsedUrl = new URL(imageUrl);
+
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.hostname !== "tr.rbxcdn.com"
+  ) {
+    throw new Error("Unexpected Roblox image host.");
+  }
+
+  const imageResponse = await fetch(parsedUrl);
+
+  if (!imageResponse.ok) {
+    throw new Error(
+      `Roblox image returned HTTP ${imageResponse.status}`
+    );
+  }
+
+  return new Response(imageResponse.body, {
+    status: 200,
+    headers: {
+      "Content-Type":
+        imageResponse.headers.get("Content-Type") || "image/png",
+      "Cache-Control": "public, max-age=86400",
+      "Access-Control-Allow-Origin": "*"
+    }
+  });
 }
 
 function parseHatch(h) {
