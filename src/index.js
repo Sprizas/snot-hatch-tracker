@@ -1,3 +1,4 @@
+
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const DISCORD_CHANNEL_ID = "1578048177167273987";
@@ -193,6 +194,7 @@ async function handleDiscordInteraction(request, env) {
   const command = interaction.data?.name;
 
   if (command === "link") return handleLinkCommand(interaction, env);
+  if (command === "unlink") return handleUnlinkCommand(interaction, env);
 
   return json({
     type: 4,
@@ -214,6 +216,19 @@ async function handleLinkCommand(interaction, env) {
   }
 
   try {
+    // A Discord account that is already linked must unlink first.
+    const discordLink = await env.DB.prepare(`
+      SELECT username FROM discord_links
+      WHERE discord_id = ?
+      LIMIT 1
+    `).bind(discordId).first();
+
+    if (discordLink) {
+      return discordReply(
+        `Your Discord account is already linked to **${discordLink.username}**. Use **/unlink** before linking another Roblox account.`
+      );
+    }
+
     const member = await env.DB.prepare(`
       SELECT user_id, username, display_name
       FROM members
@@ -234,7 +249,7 @@ async function handleLinkCommand(interaction, env) {
       LIMIT 1
     `).bind(member.user_id).first();
 
-    if (existing && existing.discord_id !== discordId) {
+    if (existing) {
       return discordReply(
         `The Roblox account **${member.username}** is already linked to another Discord account. Ask an admin for help.`
       );
@@ -243,10 +258,6 @@ async function handleLinkCommand(interaction, env) {
     await env.DB.prepare(`
       INSERT INTO discord_links (discord_id, user_id, username, linked_at)
       VALUES (?, ?, ?, ?)
-      ON CONFLICT(discord_id) DO UPDATE SET
-        user_id = excluded.user_id,
-        username = excluded.username,
-        linked_at = excluded.linked_at
     `).bind(
       discordId,
       member.user_id,
@@ -255,14 +266,42 @@ async function handleLinkCommand(interaction, env) {
     ).run();
 
     return discordReply(
-      `Successfully linked your Discord account to Roblox player **${member.username}**!\n\nYou'll be eligible for automatic hatch notifications when the notification system is enabled.`
+      `Successfully linked your Discord account to Roblox player **${member.username}**!\n\nUse **/unlink** if you ever want to change your linked Roblox account.`
     );
   } catch (error) {
     return discordReply(`Something went wrong while linking your account: ${error.message}`);
   }
 }
 
-// Public reply: no ephemeral flag
+async function handleUnlinkCommand(interaction, env) {
+  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
+
+  if (!discordId) return discordReply("Couldn't identify your Discord account.");
+
+  try {
+    const existing = await env.DB.prepare(`
+      SELECT username FROM discord_links
+      WHERE discord_id = ?
+      LIMIT 1
+    `).bind(discordId).first();
+
+    if (!existing) {
+      return discordReply("You don't currently have a linked Roblox account.");
+    }
+
+    await env.DB.prepare(`
+      DELETE FROM discord_links WHERE discord_id = ?
+    `).bind(discordId).run();
+
+    return discordReply(
+      `Successfully unlinked **${existing.username}** from your Discord account. You can now use **/link username** to link another account.`
+    );
+  } catch (error) {
+    return discordReply(`Something went wrong while unlinking your account: ${error.message}`);
+  }
+}
+
+// Public Discord response
 function discordReply(content) {
   return json({
     type: 4,
@@ -288,16 +327,22 @@ async function registerDiscordCommands(request, env) {
           "Authorization": `Bot ${env.DISCORD_BOT_TOKEN}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify([{
-          name: "link",
-          description: "Link your Roblox account to Discord",
-          options: [{
-            type: 3,
-            name: "username",
-            description: "Your Roblox username",
-            required: true
-          }]
-        }])
+        body: JSON.stringify([
+          {
+            name: "link",
+            description: "Link your Roblox account to Discord",
+            options: [{
+              type: 3,
+              name: "username",
+              description: "Your Roblox username",
+              required: true
+            }]
+          },
+          {
+            name: "unlink",
+            description: "Unlink your Roblox account from Discord"
+          }
+        ])
       }
     );
 
@@ -313,7 +358,7 @@ async function registerDiscordCommands(request, env) {
 
     return json({
       ok: true,
-      message: "Discord /link command registered.",
+      message: "Discord /link and /unlink commands registered.",
       commands: result
     });
   } catch (error) {
@@ -410,7 +455,7 @@ async function getAvatarImage(url) {
     if (!thumbnail?.imageUrl || thumbnail.state !== "Completed") {
       return json({
         ok: false,
-        error: "Roblox avatar is not ready.",
+        error: "Roblox thumbnail is not ready.",
         state: thumbnail?.state || "Unknown"
       }, 404);
     }
