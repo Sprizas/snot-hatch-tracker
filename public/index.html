@@ -229,8 +229,13 @@ function valueOf(h){
   return result.value!=null&&Number.isFinite(result.value)?result.value:null;
 }
 
-/* Always round trading values UP to the next whole number. */
+/* Round trading values UP. */
 function formatNumber(n){
+  return Math.ceil(Number(n)||0).toLocaleString("en-US");
+}
+
+/* Round luck UP everywhere it is displayed. */
+function formatLuck(n){
   return Math.ceil(Number(n)||0).toLocaleString("en-US");
 }
 
@@ -388,7 +393,7 @@ function statsHTML(s){
     ${stat("Exclusives",s.exclusives)}
     ${stat("Total Trading Value",formatNumber(s.values.total))}
     ${stat("Rarest Pull",s.rarest?nameOf(s.rarest):"—")}
-    ${stat("Best Luck",s.luckiest?luckOf(s.luckiest):"—")}
+    ${stat("Best Luck",s.luckiest?formatLuck(luckOf(s.luckiest)):"—")}
     ${stat("Total Hatches",s.total.toLocaleString())}
   </div>
   <div class="value-note">
@@ -433,7 +438,7 @@ function renderClan(){
       </div>
 
       <div class="section-title">Best luck</div>
-      <strong>${esc(s.luckiest?luckOf(s.luckiest):"—")}</strong>
+      <strong>${esc(s.luckiest?formatLuck(luckOf(s.luckiest)):"—")}</strong>
       <span class="muted">
         · ${esc(s.luckiest?.display_name||s.luckiest?.username||"—")}
       </span>
@@ -613,7 +618,7 @@ async function drawInfographic(kind,member,hatches){
     ["EXCLUSIVES",s.exclusives.toLocaleString()],
     ["TRADING VALUE",formatNumber(s.values.total)],
     ["RAREST PULL",s.rarest?nameOf(s.rarest):"—"],
-    ["BEST LUCK",s.luckiest?String(luckOf(s.luckiest)):"—"],
+    ["BEST LUCK",s.luckiest?formatLuck(luckOf(s.luckiest)):"—"],
     ["TOTAL HATCHES",s.total.toLocaleString()]
   ];
 
