@@ -14,6 +14,11 @@ export default {
       return getAvatarImage(url);
     }
 
+    // Live Pets Universe trading values
+    if (url.pathname === "/api/values") {
+      return getValues();
+    }
+
     if (url.pathname === "/health") {
       const members = await env.DB
         .prepare("SELECT COUNT(*) AS count FROM members")
@@ -154,6 +159,46 @@ export default {
     ctx.waitUntil(collect(env));
   }
 };
+
+// Fetch the actual Pets Universe values list
+async function getValues() {
+  try {
+    const valuesUrl = new URL(API_BASE);
+    valuesUrl.searchParams.set("r", "values");
+
+    const response = await fetch(valuesUrl, {
+      headers: {
+        "Accept": "application/json"
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Pets Universe values API returned HTTP ${response.status}`
+      );
+    }
+
+    const result = await response.json();
+
+    if (!result.ok || !Array.isArray(result.items)) {
+      throw new Error("Unexpected Pets Universe values response.");
+    }
+
+    return json({
+      ok: true,
+      slot: result.slot ?? null,
+      updated: result.updated ?? null,
+      market_at: result.market_at ?? null,
+      count: result.items.length,
+      items: result.items
+    }, 200, 300);
+  } catch (error) {
+    return json({
+      ok: false,
+      error: error.message
+    }, 502);
+  }
+}
 
 // Roblox pet thumbnail proxy
 async function getPetImage(url) {
@@ -399,12 +444,14 @@ async function collect(env) {
   };
 }
 
-function json(data, status = 200) {
+function json(data, status = 200, maxAge = 0) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store"
+      "cache-control": maxAge
+        ? `public, max-age=${maxAge}`
+        : "no-store"
     }
   });
 }
