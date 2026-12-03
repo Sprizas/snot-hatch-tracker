@@ -265,8 +265,6 @@ function formatOdds(h){
   const n=oddsOf(h);
   if(!Number.isFinite(n)||n<=0)return "—";
 
-  // pchance values such as 0.3 represent 0.3% (1 in 333).
-  // Very small decimals such as 0.003 are already probabilities.
   const probability=n<1?(n>=0.01?n/100:n):1/n;
   return "1 in "+Math.round(1/probability).toLocaleString();
 }
@@ -317,14 +315,12 @@ function stat(label,value){
   return `<div class="stat"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
 }
 
-/* Convert hatch odds to probability so different formats can be compared. */
 function rarityProbability(h){
   const n=oddsOf(h);
   if(!Number.isFinite(n)||n<=0)return Infinity;
   return n<1?(n>=0.01?n/100:n):1/n;
 }
 
-/* Group variants and include hatchers resolved through their clan user ID. */
 function rarestPets(hatches){
   const groups=new Map();
   hatches.forEach(h=>{
@@ -354,7 +350,7 @@ function rarestPets(hatches){
     .sort((a,b)=>a.probability-b.probability||a.name.localeCompare(b.name)).slice(0,6);
 }
 
-/* Top haul remains based on hatch count, not rarity. */
+/* TOP HAUL stays based on the most frequently hatched pets. */
 function topPets(hatches){
   const map=new Map();
   hatches.forEach(h=>{
@@ -639,12 +635,17 @@ async function drawInfographic(kind,member,hatches){
     };
   });
 
-  const rowHeights=[165,165];
-  cardDetails.forEach((d,i)=>{
-    const needed=130+(d.memberLines.length+d.serialLines.length)*20+8;
-    const row=Math.floor(i/3);
-    rowHeights[row]=Math.max(rowHeights[row],needed);
+  // Calculate the height of every card independently.
+  const cardHeights=Array.from({length:6},(_,i)=>{
+    const d=cardDetails[i];
+    return d?Math.max(165,130+(d.memberLines.length+d.serialLines.length)*20+8):165;
   });
+
+  // Use the tallest card in each row only to position the next row.
+  const rowHeights=[
+    Math.max(165,...cardHeights.slice(0,3)),
+    Math.max(165,...cardHeights.slice(3,6))
+  ];
 
   const secondRowY=startY+rowHeights[0]+cardGapY;
   const haulY=secondRowY+rowHeights[1]+24;
@@ -726,7 +727,7 @@ async function drawInfographic(kind,member,hatches){
     const col=i%3,row=Math.floor(i/3);
     const x=startX+col*(cardW+cardGapX);
     const y=row===0?startY:secondRowY;
-    const cardH=rowHeights[row],g=groups[i];
+    const cardH=cardHeights[i],g=groups[i];
 
     rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff25");
     if(!g){
