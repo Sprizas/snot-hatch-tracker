@@ -3,6 +3,24 @@ name = "snot-hatch-tracker"
 main = "src/index.js"
 compatibility_date = "2026-12-03"
 
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.logs.invocation_logs]
+enabled = true
+
 [triggers]
 crons = ["*/15 * * * *"]
 
