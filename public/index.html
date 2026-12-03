@@ -328,26 +328,55 @@ function rarestPets(hatches){
       h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" · ")||"Standard";
     const key=[normalizeName(nameOf(h)),normalizeName(variant)].join("|");
     const probability=rarityProbability(h);
+
     if(!groups.has(key))groups.set(key,{
-      hatch:h,name:nameOf(h),variant,probability,members:new Map(),serials:new Set()
+      hatch:h,name:nameOf(h),variant,probability,hatchers:[]
     });
+
     const g=groups.get(key);
-    if(probability<g.probability){g.hatch=h;g.probability=probability;}
-    const userId=h.user_id??h.raw?.user_id;
-    const linked=data.members.find(m=>userId!=null&&String(m.user_id)===String(userId));
-    const username=h.username||h.raw?.username||linked?.username||"";
-    const displayName=h.display_name||h.raw?.display_name||linked?.display_name||username;
-    const keyId=userId!=null?String(userId):(username||displayName);
-    if(keyId){
-      const label=displayName&&username&&normalizeName(displayName)!==normalizeName(username)
-        ?displayName+" (@"+username+")":(displayName||username||"User ID "+userId);
-      g.members.set(keyId,label);
+    if(probability<g.probability){
+      g.hatch=h;
+      g.probability=probability;
     }
+
+    const userId=h.user_id??h.raw?.user_id;
+    const linked=data.members.find(m=>
+      userId!=null&&String(m.user_id)===String(userId)
+    );
+
+    const username=h.username||h.raw?.username||linked?.username||
+      h.display_name||h.raw?.display_name||linked?.display_name||"Unknown";
+
     const serial=h.serial??h.raw?.serial;
-    if(serial!=null)g.serials.add(String(serial));
+
+    if(serial!=null&&String(serial).trim()!==""){
+      g.hatchers.push({
+        username:String(username),
+        serial:String(serial).trim(),
+        serialNumber:Number(String(serial).replace(/[^0-9.-]/g,""))
+      });
+    }
   });
-  return [...groups.values()].filter(g=>Number.isFinite(g.probability))
-    .sort((a,b)=>a.probability-b.probability||a.name.localeCompare(b.name)).slice(0,6);
+
+  // Sort each pet's hatchers by lowest serial number and keep only five.
+  for(const g of groups.values()){
+    const seen=new Set();
+
+    g.hatchers=g.hatchers
+      .filter(entry=>Number.isFinite(entry.serialNumber))
+      .sort((a,b)=>a.serialNumber-b.serialNumber)
+      .filter(entry=>{
+        if(seen.has(entry.serial))return false;
+        seen.add(entry.serial);
+        return true;
+      })
+      .slice(0,5);
+  }
+
+  return [...groups.values()]
+    .filter(g=>Number.isFinite(g.probability))
+    .sort((a,b)=>a.probability-b.probability||a.name.localeCompare(b.name))
+    .slice(0,6);
 }
 
 /* TOP HAUL stays based on the most frequently hatched pets. */
@@ -621,27 +650,22 @@ async function drawInfographic(kind,member,hatches){
   const cardW=570,cardGapX=20,cardGapY=16,startX=70,startY=585;
   const detailWidth=cardW-185;
 
-  const cardDetails=groups.map(g=>{
-    const players=[...g.members.values()];
-    const serials=[...g.serials];
-    return {
-      memberLines:wrapTextLines(
-        ctx,"Hatched by: "+(players.join(", ")||"Unknown"),detailWidth
-      ),
-      serialLines:wrapTextLines(
-        ctx,"Serials: "+(serials.length?serials.map(n=>"#"+n).join(", "):"Unavailable"),
-        detailWidth
-      )
-    };
-  });
+  const cardDetails=groups.map(g=>({
+    memberLines:wrapTextLines(
+      ctx,
+      "Top 5 serials: "+(g.hatchers.length
+        ?g.hatchers.map(entry=>entry.username+" #"+entry.serial).join(", ")
+        :"No serial records"),
+      detailWidth
+    )
+  }));
 
-  // Calculate the height of every card independently.
+  // Each card grows according to its own top-five serial list.
   const cardHeights=Array.from({length:6},(_,i)=>{
     const d=cardDetails[i];
-    return d?Math.max(165,130+(d.memberLines.length+d.serialLines.length)*20+8):165;
+    return d?Math.max(165,130+d.memberLines.length*20+8):165;
   });
 
-  // Use the tallest card in each row only to position the next row.
   const rowHeights=[
     Math.max(165,...cardHeights.slice(0,3)),
     Math.max(165,...cardHeights.slice(3,6))
@@ -756,7 +780,6 @@ async function drawInfographic(kind,member,hatches){
 
     const d=cardDetails[i];
     drawWrappedLines(ctx,d.memberLines,x+160,y+130,20);
-    drawWrappedLines(ctx,d.serialLines,x+160,y+130+d.memberLines.length*20,20);
   }
 
   rounded(ctx,70,haulY,1760,haulH,16,"#211a2d","#ffffff25");
