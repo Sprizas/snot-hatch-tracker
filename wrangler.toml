@@ -28,3 +28,7 @@ crons = ["*/10 * * * *"]
 binding = "DB"
 database_name = "snot-hatch-tracker"
 database_id = "9213a88e-f044-4d7c-bed0-2ac39091d66d"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
