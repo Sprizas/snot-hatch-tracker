@@ -653,7 +653,7 @@ async function drawInfographic(kind,member,hatches){
   const cardDetails=groups.map(g=>({
     memberLines:wrapTextLines(
       ctx,
-      "Rarest Serial : "+(g.hatchers.length
+      "Rarest Serial: "+(g.hatchers.length
         ?g.hatchers.map(entry=>entry.username+" #"+entry.serial).join(", ")
         :"No serial records"),
       detailWidth
