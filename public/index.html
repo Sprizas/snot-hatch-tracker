@@ -321,62 +321,37 @@ function stat(label,value){
 function rarityProbability(h){
   const n=oddsOf(h);
   if(!Number.isFinite(n)||n<=0)return Infinity;
-
-  // Keep rarity sorting consistent with the displayed odds.
   return n<1?(n>=0.01?n/100:n):1/n;
 }
 
-/* Group identical pet variants, then select the six rarest unique pets. */
+/* Group variants and include hatchers resolved through their clan user ID. */
 function rarestPets(hatches){
   const groups=new Map();
-
   hatches.forEach(h=>{
-    const variant=[
-      h.pretty,
-      h.rarity,
-      h.raw?.mutation,
-      h.raw?.aura===true?"Aura":h.raw?.aura
-    ].filter(Boolean).join(" · ") || "Standard";
-
-    const key=[
-      normalizeName(nameOf(h)),
-      normalizeName(variant)
-    ].join("|");
-
+    const variant=[h.pretty,h.rarity,h.raw?.mutation,
+      h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" · ")||"Standard";
+    const key=[normalizeName(nameOf(h)),normalizeName(variant)].join("|");
     const probability=rarityProbability(h);
-
-    if(!groups.has(key)){
-      groups.set(key,{
-        hatch:h,
-        name:nameOf(h),
-        variant,
-        probability,
-        members:new Set(),
-        serials:[]
-      });
-    }
-
+    if(!groups.has(key))groups.set(key,{
+      hatch:h,name:nameOf(h),variant,probability,members:new Map(),serials:new Set()
+    });
     const g=groups.get(key);
-
-    if(probability<g.probability){
-      g.hatch=h;
-      g.probability=probability;
+    if(probability<g.probability){g.hatch=h;g.probability=probability;}
+    const userId=h.user_id??h.raw?.user_id;
+    const linked=data.members.find(m=>userId!=null&&String(m.user_id)===String(userId));
+    const username=h.username||h.raw?.username||linked?.username||"";
+    const displayName=h.display_name||h.raw?.display_name||linked?.display_name||username;
+    const keyId=userId!=null?String(userId):(username||displayName);
+    if(keyId){
+      const label=displayName&&username&&normalizeName(displayName)!==normalizeName(username)
+        ?displayName+" (@"+username+")":(displayName||username||"User ID "+userId);
+      g.members.set(keyId,label);
     }
-
-    const player=h.display_name||h.username;
-    if(player)g.members.add(player);
-
     const serial=h.serial??h.raw?.serial;
-    if(serial!=null)g.serials.push(serial);
+    if(serial!=null)g.serials.add(String(serial));
   });
-
-  return [...groups.values()]
-    .filter(g=>Number.isFinite(g.probability))
-    .sort((a,b)=>
-      a.probability-b.probability ||
-      a.name.localeCompare(b.name)
-    )
-    .slice(0,6);
+  return [...groups.values()].filter(g=>Number.isFinite(g.probability))
+    .sort((a,b)=>a.probability-b.probability||a.name.localeCompare(b.name)).slice(0,6);
 }
 
 /* Top haul remains based on hatch count, not rarity. */
@@ -621,13 +596,60 @@ function fitText(ctx,value,x,y,maxWidth,size=24,color="#fff",weight="bold"){
   ctx.fillText(str,x,y);
 }
 
+function wrapTextLines(ctx,value,maxWidth,fontSize=17){
+  const words=String(value??"—").split(/\s+/).filter(Boolean);
+  ctx.font=`normal ${fontSize}px Arial`;
+  const lines=[];let line="";
+  words.forEach(word=>{
+    const candidate=line?line+" "+word:word;
+    if(line&&ctx.measureText(candidate).width>maxWidth){lines.push(line);line=word;}
+    else line=candidate;
+  });
+  if(line)lines.push(line);
+  return lines.length?lines:["—"];
+}
+
+function drawWrappedLines(ctx,lines,x,y,lineHeight,fontSize=17,color="#b9adc7"){
+  ctx.font=`normal ${fontSize}px Arial`;
+  ctx.fillStyle=color;
+  lines.forEach((line,i)=>ctx.fillText(line,x,y+i*lineHeight));
+}
+
 async function drawInfographic(kind,member,hatches){
   const canvas=document.createElement("canvas");
   canvas.width=W;
-  canvas.height=H;
   const ctx=canvas.getContext("2d");
   const s=getStats(hatches);
   const accent=accentFor(s.rarest);
+  const groups=rarestPets(hatches);
+  const cardW=570,cardGapX=20,cardGapY=16,startX=70,startY=585;
+  const detailWidth=cardW-185;
+
+  const cardDetails=groups.map(g=>{
+    const players=[...g.members.values()];
+    const serials=[...g.serials];
+    return {
+      memberLines:wrapTextLines(
+        ctx,"Hatched by: "+(players.join(", ")||"Unknown"),detailWidth
+      ),
+      serialLines:wrapTextLines(
+        ctx,"Serials: "+(serials.length?serials.map(n=>"#"+n).join(", "):"Unavailable"),
+        detailWidth
+      )
+    };
+  });
+
+  const rowHeights=[165,165];
+  cardDetails.forEach((d,i)=>{
+    const needed=130+(d.memberLines.length+d.serialLines.length)*20+8;
+    const row=Math.floor(i/3);
+    rowHeights[row]=Math.max(rowHeights[row],needed);
+  });
+
+  const secondRowY=startY+rowHeights[0]+cardGapY;
+  const haulY=secondRowY+rowHeights[1]+24;
+  const haulH=65;
+  canvas.height=haulY+haulH+35;
 
   const bg=ctx.createLinearGradient(0,0,W,H);
   bg.addColorStop(0,"#17101d");
@@ -641,7 +663,7 @@ async function drawInfographic(kind,member,hatches){
   glow.addColorStop(1,"#17101d00");
   ctx.fillStyle=glow;
   ctx.fillRect(0,0,W,H);
-  rounded(ctx,35,30,1850,1020,30,"#171421ee","#ffffff25");
+  rounded(ctx,35,30,1850,canvas.height-60,30,"#171421ee","#ffffff25");
 
   let avatar=null;
   if(member){
@@ -700,18 +722,13 @@ async function drawInfographic(kind,member,hatches){
   text(ctx,"6 RAREST PETS",70,565,29,"#fff","bold");
   text(ctx,"RANKED BY HATCH ODDS",330,565,19,accent,"bold");
 
-  const groups=rarestPets(hatches);
-  const cardW=570,cardH=165,startX=70,startY=585;
-  const cardGapX=20,cardGapY=16;
-
   for(let i=0;i<6;i++){
     const col=i%3,row=Math.floor(i/3);
     const x=startX+col*(cardW+cardGapX);
-    const y=startY+row*(cardH+cardGapY);
-    const g=groups[i];
+    const y=row===0?startY:secondRowY;
+    const cardH=rowHeights[row],g=groups[i];
 
     rounded(ctx,x,y,cardW,cardH,18,"#292137","#ffffff25");
-
     if(!g){
       text(ctx,"No more pets with recorded hatch odds",x+28,y+88,20,"#a99bb8");
       continue;
@@ -732,25 +749,18 @@ async function drawInfographic(kind,member,hatches){
     if(img)ctx.drawImage(img,x+20,y+23,120,120);
     else rounded(ctx,x+20,y+23,120,120,14,"#171321");
 
-    fitText(ctx,g.name,x+160,y+42,cardW-185,32,"#fff");
-    fitText(ctx,g.variant,x+160,y+72,cardW-185,19,cardAccent,"normal");
-
+    fitText(ctx,g.name,x+160,y+42,detailWidth,32,"#fff");
+    fitText(ctx,g.variant,x+160,y+72,detailWidth,19,cardAccent,"normal");
     text(ctx,"Odds: "+formatOdds(g.hatch),x+160,y+103,21,"#e8dff0","bold");
 
-    const players=[...g.members];
-    fitText(
-      ctx,
-      "Hatched by: "+(players.join(", ")||"Unknown"),
-      x+160,y+132,cardW-185,18,"#b9adc7","normal"
-    );
-
-    const serials=g.serials.slice(0,4).map(n=>"#"+n).join(", ")||"Unavailable";
-    fitText(ctx,"Serials: "+serials,x+160,y+156,cardW-185,17,"#b9adc7","normal");
+    const d=cardDetails[i];
+    drawWrappedLines(ctx,d.memberLines,x+160,y+130,20);
+    drawWrappedLines(ctx,d.serialLines,x+160,y+130+d.memberLines.length*20,20);
   }
 
-  rounded(ctx,70,960,1760,65,16,"#211a2d","#ffffff25");
+  rounded(ctx,70,haulY,1760,haulH,16,"#211a2d","#ffffff25");
   const haul=topPets(hatches);
-  text(ctx,"TOP HAUL",95,1002,21,accent,"bold");
+  text(ctx,"TOP HAUL",95,haulY+42,21,accent,"bold");
 
   for(let i=0;i<2;i++){
     const p=haul[i];
@@ -765,19 +775,19 @@ async function drawInfographic(kind,member,hatches){
     if(img){
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(x,968,50,50,10);
+      ctx.roundRect(x,haulY+8,50,50,10);
       ctx.clip();
-      ctx.drawImage(img,x,968,50,50);
+      ctx.drawImage(img,x,haulY+8,50,50);
       ctx.restore();
     }else{
-      rounded(ctx,x,968,50,50,10,"#382953");
+      rounded(ctx,x,haulY+8,50,50,10,"#382953");
     }
 
-    fitText(ctx,p.name,x+65,990,390,25,"#fff");
-    text(ctx,`×${p.count.toLocaleString()}`,x+65,1015,20,"#c9bbd5","bold");
+    fitText(ctx,p.name,x+65,haulY+30,390,25,"#fff");
+    text(ctx,`×${p.count.toLocaleString()}`,x+65,haulY+55,20,"#c9bbd5","bold");
   }
 
-  text(ctx,"SNOT HATCH TRACKER",1500,1002,19,"#c9bbd5","bold");
+  text(ctx,"SNOT HATCH TRACKER",1500,haulY+42,19,"#c9bbd5","bold");
   return canvas;
 }
 
