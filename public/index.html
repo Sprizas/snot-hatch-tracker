@@ -54,7 +54,7 @@ button:disabled{opacity:.5;cursor:wait}
   background:var(--card);border:1px solid var(--border);
   border-radius:16px;padding:18px;margin-bottom:15px
 }
-.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
 .stat{
   min-width:0;padding:12px;background:var(--inner);
   border:1px solid var(--border);border-radius:11px
@@ -95,10 +95,12 @@ button:disabled{opacity:.5;cursor:wait}
   border-radius:20px;padding:3px 8px;font-size:11px;margin-top:5px
 }
 #status{margin:12px 0}
-@media(max-width:700px){
+@media(max-width:850px){
+  .stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:500px){
   h1{font-size:22px}
   .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .stat:last-child{grid-column:span 2}
   .controls input{width:calc(50% - 5px)}
   .controls button{flex:1}
 }
@@ -201,26 +203,8 @@ function rarityOf(h){
 }
 
 /* Pet images load through the Cloudflare Worker proxy. */
-function petImage(h,small=false){
-  const id=h.raw?.icon||h.icon;
-  const size=small?"small":"";
-
-  if(!id||!/^\d+$/.test(String(id))){
-    return `<div class="pet-image pet-placeholder ${size}">No image</div>`;
-  }
-
-  return `<img
-    class="pet-image ${size}"
-    data-asset-id="${escapeHTML(id)}"
-    alt="${escapeHTML(nameOf(h))}"
-    loading="lazy"
-    crossorigin="anonymous"
-    style="object-fit:contain"
-  >`;
-}
-
-async function resolvePetImages(){
-  const images=[...document.querySelectorAll("img[data-asset-id]")];
+async function resolvePetImages(root=document){
+  const images=[...root.querySelectorAll("img[data-asset-id]")];
 
   await Promise.all(images.map(async img=>{
     const id=img.dataset.assetId;
@@ -230,16 +214,18 @@ async function resolvePetImages(){
       thumbnailCache[id]=`/api/pet-image?assetId=${encodeURIComponent(id)}`;
     }
 
-    if(img.dataset.loaded==="true")return;
+    img.loading="eager";
+
+    if(img.dataset.loaded==="true"&&img.src)return;
 
     img.dataset.loaded="true";
     img.src=thumbnailCache[id];
 
     img.onerror=()=>{
-      img.replaceWith(Object.assign(document.createElement("div"),{
-        className:"pet-image pet-placeholder",
-        textContent:"Image unavailable"
-      }));
+      const placeholder=document.createElement("div");
+      placeholder.className="pet-image pet-placeholder";
+      placeholder.textContent="Image unavailable";
+      img.replaceWith(placeholder);
     };
   }));
 }
@@ -261,6 +247,10 @@ function getStats(hatches){
   },null);
 
   return {total:hatches.length,secrets,exclusives,rarest,luckiest};
+}
+
+function luckValue(h){
+  return h?.raw?.luck||h?.raw?.sluck||"—";
 }
 
 function stat(label,value){
@@ -291,7 +281,7 @@ function specialPull(h){
     h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation
   ].join(" ").toLowerCase();
 
-  return /secret|exclusive|diamond|gold/.test(text);
+  return /secret|exclusive|diamond|gold|mutation/.test(text);
 }
 
 function formatDate(timestamp){
@@ -302,7 +292,8 @@ function formatDate(timestamp){
 
 function pullCard(h,memberLabel=""){
   const variant=[
-    h.pretty,h.rarity,h.raw?.aura,h.raw?.mutation
+    h.pretty,h.rarity,h.raw?.aura===true?"Aura":h.raw?.aura,
+    h.raw?.mutation
   ].filter(Boolean).join(" · ");
 
   return `
@@ -320,6 +311,24 @@ function pullCard(h,memberLabel=""){
     </div>`;
 }
 
+function petImage(h,small=false){
+  const id=h.raw?.icon||h.icon;
+  const size=small?"small":"";
+
+  if(!id||!/^\d+$/.test(String(id))){
+    return `<div class="pet-image pet-placeholder ${size}">No image</div>`;
+  }
+
+  return `<img
+    class="pet-image ${size}"
+    data-asset-id="${escapeHTML(id)}"
+    alt="${escapeHTML(nameOf(h))}"
+    loading="lazy"
+    crossorigin="anonymous"
+    style="object-fit:contain"
+  >`;
+}
+
 function renderClan(){
   const hatches=filtered(data.hatches);
   const s=getStats(hatches);
@@ -334,7 +343,7 @@ function renderClan(){
     ?(s.luckiest.display_name||s.luckiest.username):"—";
 
   const rarestOdds=s.rarest?.raw?.pchance||s.rarest?.raw?.chance||"—";
-  const luck=s.luckiest?.raw?.luck||s.luckiest?.raw?.sluck||"—";
+  const luck=luckValue(s.luckiest);
 
   $("clanExport").innerHTML=`
     <div class="panel">
@@ -346,6 +355,7 @@ function renderClan(){
         ${stat("Exclusives",s.exclusives)}
         ${stat("Trading value","Not published")}
         ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
+        ${stat("Rarest luck",luck)}
       </div>
 
       <div class="notice">
@@ -381,7 +391,7 @@ function renderClan(){
         ||'<div class="muted">No special pulls found.</div>'}
     </div>`;
 
-  resolvePetImages();
+  resolvePetImages($("clanExport"));
 }
 
 function memberHatches(member){
@@ -393,6 +403,8 @@ function memberHatches(member){
 function memberRecapHTML(member){
   const mine=memberHatches(member);
   const s=getStats(mine);
+
+  const specials=mine.filter(specialPull);
 
   return `
     <div class="member-card">
@@ -407,6 +419,7 @@ function memberRecapHTML(member){
         ${stat("Exclusives",s.exclusives)}
         ${stat("Trading value","Not published")}
         ${stat("Rarest pull",s.rarest?nameOf(s.rarest):"—")}
+        ${stat("Rarest luck",luckValue(s.luckiest))}
       </div>
 
       <div class="notice">
@@ -415,6 +428,10 @@ function memberRecapHTML(member){
 
       <div class="section-title">Rarest pull</div>
       ${s.rarest?pullCard(s.rarest):'<div class="muted">No records found.</div>'}
+
+      <div class="section-title">Special pulls (${specials.length})</div>
+      ${specials.map(h=>pullCard(h)).join("")
+        ||'<div class="muted">No special pulls found.</div>'}
 
       <div class="section-title">Top 2 haul</div>
       ${topPets(mine).map(p=>`
@@ -427,9 +444,11 @@ function memberRecapHTML(member){
         </div>
       `).join("")||'<div class="muted">No records found.</div>'}
 
-      <div class="section-title">All collected hatches (${mine.length})</div>
-      ${mine.map(h=>pullCard(h)).join("")
-        ||'<div class="muted">No hatch records collected yet.</div>'}
+      <div class="history-section">
+        <div class="section-title">All collected hatches (${mine.length})</div>
+        ${mine.map(h=>pullCard(h)).join("")
+          ||'<div class="muted">No hatch records collected yet.</div>'}
+      </div>
     </div>`;
 }
 
@@ -443,7 +462,29 @@ function renderMember(){
     ?memberRecapHTML(member)
     :'<div class="notice">Choose a member to see their recap.</div>';
 
-  resolvePetImages();
+  resolvePetImages($("memberExport"));
+}
+
+/* Wait for images, but never let one image block the export indefinitely. */
+function waitForImage(img){
+  if(img.complete)return Promise.resolve();
+
+  return new Promise(resolve=>{
+    let finished=false;
+
+    const done=()=>{
+      if(finished)return;
+      finished=true;
+      clearTimeout(timer);
+      img.removeEventListener("load",done);
+      img.removeEventListener("error",done);
+      resolve();
+    };
+
+    const timer=setTimeout(done,5000);
+    img.addEventListener("load",done,{once:true});
+    img.addEventListener("error",done,{once:true});
+  });
 }
 
 async function exportPNG(elementId,fileName,button){
@@ -459,42 +500,80 @@ async function exportPNG(elementId,fileName,button){
     return;
   }
 
+  const originalButtonText=button?.textContent;
+
   if(button){
     button.disabled=true;
     button.textContent="Preparing PNG...";
   }
 
+  let clone=null;
+
   try{
-    await resolvePetImages();
+    /* Make a separate copy for the PNG. The website remains unchanged. */
+    clone=element.cloneNode(true);
 
-    const images=[...element.querySelectorAll("img")];
-    await Promise.all(images.map(img=>{
-      if(img.complete&&img.naturalWidth>0)return Promise.resolve();
-      return new Promise(resolve=>{
-        img.onload=resolve;
-        img.onerror=resolve;
-      });
-    }));
+    /* Remove the complete hatch history from member PNG exports. */
+    clone.querySelectorAll(".history-section").forEach(section=>section.remove());
 
-    const canvas=await html2canvas(element,{
+    const width=Math.max(
+      320,
+      Math.round(element.getBoundingClientRect().width||element.offsetWidth)
+    );
+
+    clone.style.width=width+"px";
+    clone.style.maxWidth="none";
+    clone.style.margin="0";
+    clone.style.position="fixed";
+    clone.style.left="-100000px";
+    clone.style.top="0";
+    clone.style.zIndex="-1";
+    clone.style.display="block";
+    clone.style.visibility="visible";
+    clone.style.background="#090b16";
+
+    document.body.appendChild(clone);
+
+    /* Only resolve and wait for images that are part of the recap. */
+    await resolvePetImages(clone);
+
+    const images=[...clone.querySelectorAll("img")];
+    await Promise.all(images.map(waitForImage));
+
+    const canvas=await html2canvas(clone,{
       backgroundColor:"#090b16",
-      scale:2,
+      scale:1,
       useCORS:true,
       allowTaint:false,
-      logging:false
+      logging:false,
+      imageTimeout:5000
     });
 
+    const blob=await new Promise(resolve=>{
+      canvas.toBlob(resolve,"image/png");
+    });
+
+    if(!blob)throw new Error("Could not create PNG image.");
+
+    const url=URL.createObjectURL(blob);
     const link=document.createElement("a");
     link.download=fileName+".png";
-    link.href=canvas.toDataURL("image/png");
+    link.href=url;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
+
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+
   }catch(error){
     console.error(error);
-    alert("PNG export failed. Check whether the pet images have loaded.");
+    alert("PNG export failed. Please try again.");
   }finally{
+    if(clone)clone.remove();
+
     if(button){
       button.disabled=false;
-      button.textContent="Save PNG";
+      button.textContent=originalButtonText||"Save PNG";
     }
   }
 }
