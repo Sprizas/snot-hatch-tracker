@@ -88,6 +88,7 @@ button:disabled{opacity:.5;cursor:wait}
 <div class="tabs">
   <button class="tab active" onclick="showTab('clan',this)">Clan recap</button>
   <button class="tab" onclick="showTab('members',this)">Members</button>
+  <button class="tab" onclick="showTab('players',this)">Players</button>
 </div>
 
 <div id="status">Loading hatch and trading value data...</div>
@@ -110,6 +111,17 @@ button:disabled{opacity:.5;cursor:wait}
     <button class="primary" onclick="exportPNG('member',this)">Save member PNG</button>
   </div>
   <div id="memberContent"></div>
+</section>
+
+<section id="players" class="hidden">
+  <div class="panel">
+    <h2>Search Roblox player</h2>
+    <div class="search-row">
+      <input id="playerSearch" type="text" placeholder="Enter Roblox username" maxlength="40">
+      <button class="primary" onclick="searchPlayer()">Search</button>
+    </div>
+  </div>
+  <div id="playerContent"></div>
 </section>
 </main>
 
