@@ -836,10 +836,17 @@ async function collect(env) {
 
   const [valueItems, linksResult] = await Promise.all([
     fetchValueItems(),
-    env.DB.prepare(`SELECT user_id, discord_id, username FROM discord_links`).all()
+    env.DB.prepare(`SELECT user_id, discord_id, username, linked_at FROM discord_links`).all()
   ]);
 
-  const discordLinks = new Map((linksResult.results || []).map(link => [String(link.user_id), String(link.discord_id)]));
+  const discordLinks = new Map((linksResult.results || []).map(link => [
+    String(link.user_id),
+    {
+      discordId: String(link.discord_id),
+      linkedAt: Number(link.linked_at) || 0
+    }
+  ]));
+
   const accounts = new Map();
 
   for (const member of clanData.clan.members) {
@@ -880,7 +887,6 @@ async function collect(env) {
   for (const account of accounts.values()) {
     const { userId, username, displayName, isClanMember } = account;
 
-    // Keep the public clan-member list limited to actual clan members.
     if (isClanMember) {
       await env.DB.prepare(`
         INSERT INTO members (user_id, username, display_name)
@@ -951,11 +957,15 @@ async function collect(env) {
             raw_json: JSON.stringify(sourceHatch)
           });
 
-          const linkedDiscordId = discordLinks.get(userId);
-          if (!linkedDiscordId) continue;
+          const linkInfo = discordLinks.get(userId);
+          if (!linkInfo) continue;
+
+          // Only notify about hatches that happened after this Roblox account was linked.
+          // Older hatches are still saved for tracking, but are never announced.
+          if (Number(hatch.hatched_at) <= linkInfo.linkedAt) continue;
 
           try {
-            await sendHatchNotification(env, hatch, linkedDiscordId, valueItems);
+            await sendHatchNotification(env, hatch, linkInfo.discordId, valueItems);
             notificationsSent++;
           } catch (error) {
             notificationErrors.push({ username: hatch.username, pet: hatch.pretty || hatch.pet, error: error.message });
