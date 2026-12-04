@@ -445,7 +445,6 @@ function discordReply(content, ephemeral = false) {
     }
   });
 }
-
 async function registerDiscordCommands(request, env) {
   if (!env.ADMIN_TOKEN || request.headers.get("Authorization") !== `Bearer ${env.ADMIN_TOKEN}`) {
     return json({ ok: false, error: "Unauthorized" }, 401);
@@ -728,7 +727,6 @@ function getHatchMutations(raw, hatch) {
 
   return mutations.length ? mutations.join(", ") : null;
 }
-
 async function sendHatchNotification(env, hatch, discordId, valueItems) {
   if (!env.DISCORD_BOT_TOKEN) {
     throw new Error("DISCORD_BOT_TOKEN is not configured.");
@@ -1003,7 +1001,6 @@ function getRetryAfterSeconds(response) {
     ? Math.max(1, Math.ceil((date - Date.now()) / 1000))
     : 60;
 }
-
 async function scanQueuedAccount(env, account) {
   const hatchUrl = new URL(API_BASE);
   hatchUrl.searchParams.set("r", "hatches");
@@ -1067,9 +1064,12 @@ async function scanQueuedAccount(env, account) {
       JSON.stringify(hatch)
     ).run();
 
-    if (!(insert.meta?.changes || 0)) continue;
-    saved++;
+    if (insert.meta?.changes || 0) {
+      saved++;
+    }
 
+    // Retry notification queueing for qualifying hatches even when the hatch
+    // row already exists, in case a previous outbox insert failed.
     const discordId = account.discord_id ? String(account.discord_id) : null;
     const linkedAt = Number(account.linked_at) || 0;
 
@@ -1091,7 +1091,7 @@ async function scanQueuedAccount(env, account) {
       raw: hatch
     };
 
-    await env.DB.prepare(`
+    const queued = await env.DB.prepare(`
       INSERT OR IGNORE INTO hatch_notification_outbox (
         hatch_id, discord_id, payload_json, status, attempts,
         next_attempt_at, created_at
@@ -1104,7 +1104,7 @@ async function scanQueuedAccount(env, account) {
       now
     ).run();
 
-    notificationsQueued++;
+    if (queued.meta?.changes || 0) notificationsQueued++;
   }
 
   return {
