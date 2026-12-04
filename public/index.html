@@ -342,6 +342,7 @@ function rarityProbability(h){
 
 function rarestPets(hatches){
   const groups=new Map();
+
   hatches.forEach(h=>{
     const variant=[h.pretty,h.rarity,h.raw?.mutation,
       h.raw?.aura===true?"Aura":h.raw?.aura].filter(Boolean).join(" · ")||"Standard";
@@ -392,9 +393,21 @@ function rarestPets(hatches){
       .slice(0,5);
   }
 
+  const rarityRank = g => {
+    const type=rarityOf(g.hatch);
+
+    if(type.includes("exclusive") && g.probability<1/200)return 0;
+    if(type.includes("secret"))return 1;
+    return 2;
+  };
+
   return [...groups.values()]
     .filter(g=>Number.isFinite(g.probability))
-    .sort((a,b)=>a.probability-b.probability||a.name.localeCompare(b.name))
+    .sort((a,b)=>
+      rarityRank(a)-rarityRank(b) ||
+      a.probability-b.probability ||
+      a.name.localeCompare(b.name)
+    )
     .slice(0,6);
 }
 
