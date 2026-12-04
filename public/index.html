@@ -588,7 +588,91 @@ function renderMember(){
 
   resolveImages($("memberContent"));
 }
+function playerRecapHTML(player,hatches){
+  const s=getStats(hatches);
+  const avatar=`/api/avatar?userId=${encodeURIComponent(player.user_id)}`;
 
+  return `<div class="member-card">
+    <div style="display:flex;align-items:center;gap:13px;margin-bottom:16px">
+      <img src="${avatar}" alt=""
+        onerror="this.style.display='none'"
+        style="width:58px;height:58px;border-radius:50%;background:#34263f;object-fit:cover">
+      <div>
+        <h2>${esc(player.display_name||player.username)}</h2>
+        <div class="muted">@${esc(player.username)}</div>
+        <span class="pill">Linked to SNOT Hatch Tracker</span>
+      </div>
+    </div>
+
+    ${statsHTML(s)}
+
+    <div class="section-title">Rarest pull</div>
+    ${s.rarest?pullHTML(s.rarest):
+      '<div class="muted">No records found.</div>'}
+
+    <div class="section-title">Special pulls (${s.specials.length})</div>
+    ${s.specials.map(h=>pullHTML(h)).join("")||
+      '<div class="muted">No special pulls found.</div>'}
+
+    <div class="history-section">
+      <div class="section-title">Full hatch history (${hatches.length})</div>
+      ${hatches.map(h=>pullHTML(h)).join("")||
+        '<div class="muted">No hatch records collected yet.</div>'}
+    </div>
+  </div>`;
+}
+
+async function searchPlayer(){
+  const username=$("playerSearch").value.trim();
+  const content=$("playerContent");
+  const button=document.querySelector("#players button.primary");
+
+  if(!username){
+    content.innerHTML='<div class="notice">Enter a Roblox username first.</div>';
+    return;
+  }
+
+  button.disabled=true;
+  button.textContent="Searching...";
+  content.innerHTML='<div class="notice">Searching Roblox and checking tracker records...</div>';
+
+  try{
+    const response=await fetch(
+      "/api/player?username="+encodeURIComponent(username),
+      {cache:"no-store"}
+    );
+
+    const result=await response.json();
+
+    if(!response.ok||!result.ok){
+      throw new Error(result.error||"Player search failed.");
+    }
+
+    if(!result.linked){
+      content.innerHTML=
+        '<div class="notice">account not linked to snot hatch tracker</div>';
+      return;
+    }
+
+    const hatches=(result.hatches||[]).map(h=>{
+      if(typeof h.raw==="string"){
+        try{h.raw=JSON.parse(h.raw)}catch{h.raw={}}
+      }
+      h.raw=h.raw||{};
+      return h;
+    });
+
+    content.innerHTML=playerRecapHTML(result.player,hatches);
+    resolveImages(content);
+
+  }catch(error){
+    content.innerHTML=
+      `<div class="notice">${esc(error.message)}</div>`;
+  }finally{
+    button.disabled=false;
+    button.textContent="Search";
+  }
+  }
 /* PNG export */
 const W=1920,H=1080;
 
