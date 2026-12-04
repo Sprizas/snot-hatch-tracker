@@ -111,11 +111,8 @@ export default {
         return json({ ok: false, error: "Unauthorized" }, 401);
       }
 
-      try {
-        return json({ ok: true, ...(await collect(env)) });
-      } catch (error) {
-        return json({ ok: false, error: error.message }, 500);
-      }
+      ctx.waitUntil(runQueueCycle(env, "manual").catch(error => console.error("Manual queue cycle failed:", error.message)));
+      return json({ ok: true, status: "started", message: "A queue cycle has been started in the background." });
     }
 
     if (env.ASSETS) return env.ASSETS.fetch(request);
@@ -128,7 +125,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(collect(env));
+    ctx.waitUntil(runQueueCycle(env, "scheduled"));
   }
 };
 
@@ -765,7 +762,6 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
 
   if (valueItem) {
     const rap = formatValue(valueItem.rap);
-
     if (rap) fields.push({ name: "Trading Value (RAP)", value: rap, inline: true });
   }
 
@@ -828,169 +824,604 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
   return true;
 }
 
-async function collect(env) {
-  const clanResponse = await fetch(`${API_BASE}?r=clan&id=${CLAN_ID}`);
-  if (!clanResponse.ok) throw new Error("Clan API request failed");
-  const clanData = await clanResponse.json();
-  if (!clanData.ok || !Array.isArray(clanData.clan.members)) throw new Error("Unexpected clan API response");
+const QUEUE_TARGET_CYCLE_MINUTES = 7.5;
+const QUEUE_MIN_REQUESTS_PER_MINUTE = 1;
+const QUEUE_MAX_REQUESTS_PER_MINUTE = 30;
+const ROSTER_REFRESH_SECONDS = 300;
+const LOCK_SECONDS = 180;
+const MAX_NOTIFICATIONS_PER_CYCLE = 5;
 
-  const [valueItems, linksResult] = await Promise.all([
-    fetchValueItems(),
-    env.DB.prepare(`SELECT user_id, discord_id, username, linked_at FROM discord_links`).all()
-  ]);
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-  const discordLinks = new Map((linksResult.results || []).map(link => [
-    String(link.user_id),
-    {
-      discordId: String(link.discord_id),
-      linkedAt: Number(link.linked_at) || 0
-    }
-  ]));
+async function getState(env, key, fallback = null) {
+  const row = await env.DB.prepare("SELECT value FROM hatch_tracker_state WHERE key = ?").bind(key).first();
+  if (!row) return fallback;
+  try {
+    return JSON.parse(row.value);
+  } catch {
+    return fallback;
+  }
+}
 
+async function setState(env, key, value) {
+  await env.DB.prepare(`
+    INSERT INTO hatch_tracker_state (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at
+  `).bind(key, JSON.stringify(value), Math.floor(Date.now() / 1000)).run();
+}
+
+async function acquireQueueLock(env) {
+  const owner = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+
+  const result = await env.DB.prepare(`
+    INSERT INTO hatch_tracker_lock (id, owner, expires_at)
+    VALUES (1, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      owner = excluded.owner,
+      expires_at = excluded.expires_at
+    WHERE hatch_tracker_lock.expires_at < ?
+  `).bind(owner, now + LOCK_SECONDS, now).run();
+
+  return (result.meta?.changes || 0) > 0 ? owner : null;
+}
+
+async function releaseQueueLock(env, owner) {
+  await env.DB.prepare(
+    "DELETE FROM hatch_tracker_lock WHERE id = 1 AND owner = ?"
+  ).bind(owner).run();
+}
+
+async function refreshQueueRoster(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const response = await fetch(`${API_BASE}?r=clan&id=${CLAN_ID}`);
+
+  if (!response.ok) {
+    throw new Error(`Clan API request failed (HTTP ${response.status})`);
+  }
+
+  const data = await response.json();
+  if (!data.ok || !Array.isArray(data.clan?.members)) {
+    throw new Error("Unexpected clan API response");
+  }
+
+  const linksResult = await env.DB.prepare(
+    "SELECT user_id, discord_id, username, linked_at FROM discord_links"
+  ).all();
+
+  const links = linksResult.results || [];
   const accounts = new Map();
 
-  for (const member of clanData.clan.members) {
+  for (const member of data.clan.members) {
     if (member.u == null || !member.n) continue;
+
     const userId = String(member.u);
     accounts.set(userId, {
       userId,
       username: String(member.n),
       displayName: String(member.d || member.n),
-      isClanMember: true
+      isClanMember: 1,
+      discordId: null,
+      linkedAt: null
     });
   }
 
-  for (const link of linksResult.results || []) {
+  for (const link of links) {
     const userId = String(link.user_id || "");
     if (!userId) continue;
+
     const current = accounts.get(userId);
+
     if (current) {
       current.username = String(link.username || current.username);
+      current.discordId = String(link.discord_id);
+      current.linkedAt = Number(link.linked_at) || 0;
     } else {
       accounts.set(userId, {
         userId,
         username: String(link.username),
         displayName: String(link.username),
-        isClanMember: false
+        isClanMember: 0,
+        discordId: String(link.discord_id),
+        linkedAt: Number(link.linked_at) || 0
       });
     }
   }
 
-  let savedHatches = 0;
-  let notificationsSent = 0;
-  let ignoredMismatchedHatches = 0;
-  let ignoredUnidentifiedHatches = 0;
-  const notificationErrors = [];
-  const failedAccounts = [];
-  const accountsChecked = accounts.size;
+  await env.DB.prepare(
+    "UPDATE hatch_account_queue SET is_clan_member = 0"
+  ).run();
 
   for (const account of accounts.values()) {
-    const { userId, username, displayName, isClanMember } = account;
+    await env.DB.prepare(`
+      INSERT INTO hatch_account_queue (
+        user_id, username, display_name, is_clan_member, discord_id,
+        linked_at, last_checked_at, next_check_at, failures, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        username = excluded.username,
+        display_name = excluded.display_name,
+        is_clan_member = excluded.is_clan_member,
+        discord_id = excluded.discord_id,
+        linked_at = excluded.linked_at,
+        updated_at = excluded.updated_at
+    `).bind(
+      account.userId,
+      account.username,
+      account.displayName,
+      account.isClanMember,
+      account.discordId,
+      account.linkedAt,
+      now,
+      now
+    ).run();
 
-    if (isClanMember) {
+    if (account.isClanMember) {
       await env.DB.prepare(`
         INSERT INTO members (user_id, username, display_name)
         VALUES (?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
-          username = excluded.username, display_name = excluded.display_name
-      `).bind(userId, username, displayName).run();
-    }
-
-    try {
-      const hatchUrl = new URL(API_BASE);
-      hatchUrl.searchParams.set("r", "hatches");
-      hatchUrl.searchParams.set("limit", "60");
-      hatchUrl.searchParams.set("kind", "pets");
-      hatchUrl.searchParams.set("q", username);
-
-      const response = await fetch(hatchUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      if (!data.ok || !Array.isArray(data.list)) throw new Error("Unexpected hatch API response");
-
-      const verifiedHatches = [];
-      for (const hatch of data.list) {
-        if (!hatch.id || !Number.isFinite(Number(hatch.at))) continue;
-        if (hatch.uid == null || String(hatch.uid).trim() === "") {
-          ignoredUnidentifiedHatches++;
-          continue;
-        }
-        if (String(hatch.uid) !== userId) {
-          ignoredMismatchedHatches++;
-          continue;
-        }
-        verifiedHatches.push(hatch);
-      }
-
-      const statements = verifiedHatches.map(h => env.DB.prepare(`
-        INSERT OR IGNORE INTO hatches (
-          id, user_id, username, display_name, pet, pretty, rarity, serial,
-          source, chance, hatched_at, raw_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(
-        String(h.id), userId, h.name || username, h.display || displayName,
-        h.pet ?? null, h.pretty ?? null, h.rarity ?? null,
-        h.serial == null ? null : Number(h.serial), h.source ?? null,
-        h.chance == null ? null : String(h.chance), Number(h.at), JSON.stringify(h)
-      ));
-
-      for (let i = 0; i < statements.length; i += 50) {
-        const batchHatches = verifiedHatches.slice(i, i + 50);
-        const results = await env.DB.batch(statements.slice(i, i + 50));
-        for (let j = 0; j < results.length; j++) {
-          if (!(results[j].meta?.changes || 0)) continue;
-          savedHatches++;
-
-          const sourceHatch = batchHatches[j];
-          const hatch = parseHatch({
-            id: String(sourceHatch.id),
-            user_id: userId,
-            username: sourceHatch.name || username,
-            display_name: sourceHatch.display || displayName,
-            pet: sourceHatch.pet ?? null,
-            pretty: sourceHatch.pretty ?? null,
-            rarity: sourceHatch.rarity ?? null,
-            serial: sourceHatch.serial ?? null,
-            source: sourceHatch.source ?? null,
-            chance: sourceHatch.chance ?? null,
-            hatched_at: Number(sourceHatch.at),
-            raw_json: JSON.stringify(sourceHatch)
-          });
-
-          const linkInfo = discordLinks.get(userId);
-          if (!linkInfo) continue;
-
-          // Only notify about hatches that happened after this Roblox account was linked.
-          // Older hatches are still saved for tracking, but are never announced.
-          if (Number(hatch.hatched_at) <= linkInfo.linkedAt) continue;
-
-          try {
-            await sendHatchNotification(env, hatch, linkInfo.discordId, valueItems);
-            notificationsSent++;
-          } catch (error) {
-            notificationErrors.push({ username: hatch.username, pet: hatch.pretty || hatch.pet, error: error.message });
-            console.error("Hatch notification error:", error.message);
-          }
-        }
-      }
-    } catch (error) {
-      failedAccounts.push({ username, userId, error: error.message });
+          username = excluded.username,
+          display_name = excluded.display_name
+      `).bind(account.userId, account.username, account.displayName).run();
     }
   }
 
-  return {
-    clan: clanData.clan.name,
-    clanMembersFound: clanData.clan.members.length,
-    accountsChecked,
-    linkedAccountsChecked: (linksResult.results || []).length,
-    newHatchesSaved: savedHatches,
-    notificationsSent,
-    ignoredMismatchedHatches,
-    ignoredUnidentifiedHatches,
-    notificationErrors,
-    failedAccounts,
-    completedAt: new Date().toISOString()
+  await env.DB.prepare(
+    "DELETE FROM hatch_account_queue WHERE is_clan_member = 0 AND discord_id IS NULL"
+  ).run();
+
+  const roster = {
+    at: now,
+    clan: String(data.clan.name || "Unknown"),
+    clanMembersFound: data.clan.members.length,
+    accountsFound: accounts.size,
+    linkedAccountsFound: links.length
   };
+
+  await setState(env, "roster_refresh", roster);
+  return roster;
+}
+
+function getRetryAfterSeconds(response) {
+  const header = response.headers.get("Retry-After");
+  if (!header) return 60;
+
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.max(1, Math.ceil(seconds));
+  }
+
+  const date = Date.parse(header);
+  return Number.isFinite(date)
+    ? Math.max(1, Math.ceil((date - Date.now()) / 1000))
+    : 60;
+}
+
+async function scanQueuedAccount(env, account) {
+  const hatchUrl = new URL(API_BASE);
+  hatchUrl.searchParams.set("r", "hatches");
+  hatchUrl.searchParams.set("limit", "60");
+  hatchUrl.searchParams.set("kind", "pets");
+  hatchUrl.searchParams.set("q", account.username);
+
+  const response = await fetch(hatchUrl);
+
+  if (response.status === 429) {
+    const error = new Error("HTTP 429");
+    error.rateLimited = true;
+    error.retryAfter = getRetryAfterSeconds(response);
+    throw error;
+  }
+
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const data = await response.json();
+  if (!data.ok || !Array.isArray(data.list)) {
+    throw new Error("Unexpected hatch API response");
+  }
+
+  let saved = 0;
+  let notificationsQueued = 0;
+  let ignoredMismatched = 0;
+  let ignoredUnidentified = 0;
+
+  for (const hatch of data.list) {
+    if (!hatch.id || !Number.isFinite(Number(hatch.at))) continue;
+
+    if (hatch.uid == null || String(hatch.uid).trim() === "") {
+      ignoredUnidentified++;
+      continue;
+    }
+
+    if (String(hatch.uid) !== String(account.user_id)) {
+      ignoredMismatched++;
+      continue;
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+
+    const insert = await env.DB.prepare(`
+      INSERT OR IGNORE INTO hatches (
+        id, user_id, username, display_name, pet, pretty, rarity, serial,
+        source, chance, hatched_at, raw_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      String(hatch.id),
+      String(account.user_id),
+      hatch.name || account.username,
+      hatch.display || account.display_name || account.username,
+      hatch.pet ?? null,
+      hatch.pretty ?? null,
+      hatch.rarity ?? null,
+      hatch.serial == null ? null : Number(hatch.serial),
+      hatch.source ?? null,
+      hatch.chance == null ? null : String(hatch.chance),
+      Number(hatch.at),
+      JSON.stringify(hatch)
+    ).run();
+
+    if (!(insert.meta?.changes || 0)) continue;
+    saved++;
+
+    const discordId = account.discord_id ? String(account.discord_id) : null;
+    const linkedAt = Number(account.linked_at) || 0;
+
+    if (!discordId || Number(hatch.at) <= linkedAt) continue;
+
+    const payload = {
+      id: String(hatch.id),
+      user_id: String(account.user_id),
+      username: hatch.name || account.username,
+      display_name: hatch.display || account.display_name || account.username,
+      pet: hatch.pet ?? null,
+      pretty: hatch.pretty ?? null,
+      rarity: hatch.rarity ?? null,
+      serial: hatch.serial ?? null,
+      source: hatch.source ?? null,
+      chance: hatch.chance ?? null,
+      hatched_at: Number(hatch.at),
+      raw: hatch
+    };
+
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO hatch_notification_outbox (
+        hatch_id, discord_id, payload_json, status, attempts,
+        next_attempt_at, created_at
+      ) VALUES (?, ?, ?, 'pending', 0, ?, ?)
+    `).bind(
+      String(hatch.id),
+      discordId,
+      JSON.stringify(payload),
+      now,
+      now
+    ).run();
+
+    notificationsQueued++;
+  }
+
+  return {
+    saved,
+    notificationsQueued,
+    ignoredMismatched,
+    ignoredUnidentified
+  };
+}
+
+async function dispatchNotificationOutbox(env) {
+  const now = Math.floor(Date.now() / 1000);
+
+  const result = await env.DB.prepare(`
+    SELECT hatch_id, discord_id, payload_json, attempts
+    FROM hatch_notification_outbox
+    WHERE status = 'pending' AND next_attempt_at <= ?
+    ORDER BY created_at ASC
+    LIMIT ?
+  `).bind(now, MAX_NOTIFICATIONS_PER_CYCLE).all();
+
+  const rows = result.results || [];
+  if (!rows.length) return { sent: 0, errors: [] };
+
+  const valueItems = await fetchValueItems();
+  let sent = 0;
+  const errors = [];
+
+  for (const row of rows) {
+    try {
+      const hatch = JSON.parse(row.payload_json);
+
+      await sendHatchNotification(
+        env,
+        hatch,
+        String(row.discord_id),
+        valueItems
+      );
+
+      await env.DB.prepare(`
+        UPDATE hatch_notification_outbox
+        SET status = 'sent', sent_at = ?, last_error = NULL
+        WHERE hatch_id = ? AND status = 'pending'
+      `).bind(
+        Math.floor(Date.now() / 1000),
+        String(row.hatch_id)
+      ).run();
+
+      sent++;
+    } catch (error) {
+      const attempts = Number(row.attempts || 0) + 1;
+      const delay = Math.min(1800, 30 * (2 ** Math.min(attempts - 1, 6)));
+      const message = String(error.message || "Unknown notification error").slice(0, 1000);
+
+      await env.DB.prepare(`
+        UPDATE hatch_notification_outbox
+        SET attempts = ?, next_attempt_at = ?, last_error = ?
+        WHERE hatch_id = ? AND status = 'pending'
+      `).bind(
+        attempts,
+        Math.floor(Date.now() / 1000) + delay,
+        message,
+        String(row.hatch_id)
+      ).run();
+
+      errors.push({
+        hatchId: String(row.hatch_id),
+        attempts,
+        error: message
+      });
+
+      console.error("Hatch notification retry scheduled:", message);
+    }
+  }
+
+  return { sent, errors };
+}
+
+async function runQueueCycle(env, source = "scheduled") {
+  const owner = await acquireQueueLock(env);
+
+  if (!owner) {
+    return {
+      status: "busy",
+      message: "Another queue cycle is already running.",
+      source
+    };
+  }
+
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    let roster = await getState(env, "roster_refresh", null);
+    let rosterRefreshed = false;
+
+    if (!roster || now - Number(roster.at || 0) >= ROSTER_REFRESH_SECONDS) {
+      roster = await refreshQueueRoster(env);
+      rosterRefreshed = true;
+    }
+
+    const countRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM hatch_account_queue"
+    ).first();
+
+    const accountCount = Number(countRow?.count || 0);
+
+    const desiredBudget = Math.max(
+      QUEUE_MIN_REQUESTS_PER_MINUTE,
+      Math.min(
+        QUEUE_MAX_REQUESTS_PER_MINUTE,
+        Math.ceil(accountCount / QUEUE_TARGET_CYCLE_MINUTES)
+      )
+    );
+
+    let adaptive = await getState(env, "adaptive_rate", null);
+
+    if (!adaptive) {
+      adaptive = {
+        requestsPerMinute: Math.min(5, desiredBudget),
+        cooldownUntil: 0,
+        total429: 0,
+        last429At: 0
+      };
+    }
+
+    adaptive.requestsPerMinute = Math.max(
+      1,
+      Math.min(desiredBudget, Number(adaptive.requestsPerMinute || 1))
+    );
+
+    if (Number(adaptive.cooldownUntil || 0) > now) {
+      await setState(env, "adaptive_rate", adaptive);
+
+      const pending = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM hatch_notification_outbox WHERE status = 'pending'"
+      ).first();
+
+      return {
+        status: "cooldown",
+        source,
+        accountsTotal: accountCount,
+        targetCycleMinutes: QUEUE_TARGET_CYCLE_MINUTES,
+        currentRequestsPerMinute: adaptive.requestsPerMinute,
+        cooldownUntil: adaptive.cooldownUntil,
+        pendingNotifications: Number(pending?.count || 0),
+        roster
+      };
+    }
+
+    const budget = Math.max(
+      1,
+      Math.min(desiredBudget, adaptive.requestsPerMinute)
+    );
+
+    const intervalMs = Math.max(1000, Math.floor(60000 / budget));
+
+    let checked = 0;
+    let saved = 0;
+    let notificationsQueued = 0;
+    let ignoredMismatched = 0;
+    let ignoredUnidentified = 0;
+    let rateLimited = false;
+
+    const failedAccounts = [];
+
+    for (let i = 0; i < budget; i++) {
+      const account = await env.DB.prepare(`
+        SELECT user_id, username, display_name, discord_id, linked_at
+        FROM hatch_account_queue
+        WHERE next_check_at <= ?
+        ORDER BY next_check_at ASC, last_checked_at ASC
+        LIMIT 1
+      `).bind(Math.floor(Date.now() / 1000)).first();
+
+      if (!account) break;
+
+      if (i > 0) await sleep(intervalMs);
+
+      try {
+        const result = await scanQueuedAccount(env, account);
+        const checkedAt = Math.floor(Date.now() / 1000);
+
+        const nextCheck = checkedAt + Math.max(
+          1,
+          Math.floor((accountCount * 60) / Math.max(1, desiredBudget))
+        );
+
+        await env.DB.prepare(`
+          UPDATE hatch_account_queue
+          SET last_checked_at = ?, next_check_at = ?, failures = 0,
+              last_error = NULL, updated_at = ?
+          WHERE user_id = ?
+        `).bind(
+          checkedAt,
+          nextCheck,
+          checkedAt,
+          String(account.user_id)
+        ).run();
+
+        checked++;
+        saved += result.saved;
+        notificationsQueued += result.notificationsQueued;
+        ignoredMismatched += result.ignoredMismatched;
+        ignoredUnidentified += result.ignoredUnidentified;
+      } catch (error) {
+        const failedAt = Math.floor(Date.now() / 1000);
+
+        const previous = await env.DB.prepare(
+          "SELECT failures FROM hatch_account_queue WHERE user_id = ?"
+        ).bind(String(account.user_id)).first();
+
+        const failures = Number(previous?.failures || 0) + 1;
+
+        if (error.rateLimited) {
+          const cooldown = Math.max(60, Number(error.retryAfter || 60));
+
+          adaptive.requestsPerMinute = Math.max(1, Math.floor(budget / 2));
+          adaptive.total429 = Number(adaptive.total429 || 0) + 1;
+          adaptive.last429At = failedAt;
+          adaptive.cooldownUntil = failedAt + cooldown;
+
+          await env.DB.prepare(`
+            UPDATE hatch_account_queue
+            SET next_check_at = ?, failures = ?, last_error = 'HTTP 429', updated_at = ?
+            WHERE user_id = ?
+          `).bind(
+            adaptive.cooldownUntil,
+            failures,
+            failedAt,
+            String(account.user_id)
+          ).run();
+
+          failedAccounts.push({
+            username: account.username,
+            userId: String(account.user_id),
+            error: "HTTP 429",
+            retryAfterSeconds: cooldown
+          });
+
+          rateLimited = true;
+          break;
+        }
+
+        const retryDelay = Math.min(
+          1800,
+          60 * (2 ** Math.min(failures - 1, 4))
+        );
+
+        await env.DB.prepare(`
+          UPDATE hatch_account_queue
+          SET next_check_at = ?, failures = ?, last_error = ?, updated_at = ?
+          WHERE user_id = ?
+        `).bind(
+          failedAt + retryDelay,
+          failures,
+          String(error.message || "Unknown error").slice(0, 1000),
+          failedAt,
+          String(account.user_id)
+        ).run();
+
+        failedAccounts.push({
+          username: account.username,
+          userId: String(account.user_id),
+          error: String(error.message || "Unknown error")
+        });
+      }
+    }
+
+    if (!rateLimited && checked > 0) {
+      adaptive.requestsPerMinute = Math.min(
+        desiredBudget,
+        Number(adaptive.requestsPerMinute || 1) + 1
+      );
+
+      adaptive.cooldownUntil = 0;
+    }
+
+    await setState(env, "adaptive_rate", adaptive);
+
+    const notifications = await dispatchNotificationOutbox(env);
+
+    const stats = await env.DB.prepare(`
+      SELECT COUNT(*) AS total,
+        SUM(CASE WHEN next_check_at <= ? THEN 1 ELSE 0 END) AS due
+      FROM hatch_account_queue
+    `).bind(Math.floor(Date.now() / 1000)).first();
+
+    const pending = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM hatch_notification_outbox WHERE status = 'pending'"
+    ).first();
+
+    return {
+      status: rateLimited ? "rate_limited" : "running",
+      source,
+      clan: roster?.clan || null,
+      clanMembersFound: roster?.clanMembersFound || 0,
+      accountsTotal: accountCount,
+      linkedAccountsFound: roster?.linkedAccountsFound || 0,
+      accountsCheckedThisRun: checked,
+      targetCycleMinutes: QUEUE_TARGET_CYCLE_MINUTES,
+      desiredRequestsPerMinute: desiredBudget,
+      currentRequestsPerMinute: adaptive.requestsPerMinute,
+      requestIntervalMs: intervalMs,
+      newHatchesSaved: saved,
+      notificationsQueued,
+      notificationsSent: notifications.sent,
+      pendingNotifications: Number(pending?.count || 0),
+      notificationErrors: notifications.errors,
+      ignoredMismatchedHatches: ignoredMismatched,
+      ignoredUnidentifiedHatches: ignoredUnidentified,
+      failedAccounts,
+      accountsDue: Number(stats?.due || 0),
+      rosterRefreshed,
+      cooldownUntil: adaptive.cooldownUntil || 0,
+      totalRateLimits: adaptive.total429 || 0,
+      completedAt: new Date().toISOString()
+    };
+  } finally {
+    await releaseQueueLock(env, owner);
+  }
 }
 
 function json(data, status = 200, maxAge = 0) {
