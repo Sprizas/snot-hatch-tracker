@@ -632,6 +632,9 @@ async function searchPlayer(){
   const content=$("playerContent");
   const button=document.querySelector("#players button.primary");
 
+  searchedPlayer=null;
+  searchedPlayerHatches=[];
+
   if(!username){
     content.innerHTML='<div class="notice">Enter a Roblox username first.</div>';
     return;
@@ -667,6 +670,9 @@ async function searchPlayer(){
       return h;
     });
 
+    searchedPlayer=result.player;
+    searchedPlayerHatches=hatches;
+
     content.innerHTML=playerRecapHTML(result.player,hatches);
     resolveImages(content);
 
@@ -677,7 +683,7 @@ async function searchPlayer(){
     button.disabled=false;
     button.textContent="Search";
   }
-  }
+}
 /* PNG export */
 const W=1920,H=1080;
 
