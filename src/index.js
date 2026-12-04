@@ -1,4 +1,3 @@
-
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const DISCORD_CHANNEL_ID = "1578048177167273987";
@@ -685,6 +684,7 @@ function findPetValue(items, hatch) {
 
 function formatMultiplier(value) {
   const number = Number(value);
+
   if (!Number.isFinite(number)) return null;
   return `${Math.ceil(number).toLocaleString("en-US")}x`;
 }
@@ -824,9 +824,10 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
   return true;
 }
 
-const QUEUE_TARGET_CYCLE_MINUTES = 7.5;
 const QUEUE_MIN_REQUESTS_PER_MINUTE = 1;
-const QUEUE_MAX_REQUESTS_PER_MINUTE = 30;
+const QUEUE_MAX_REQUESTS_PER_MINUTE = 60;
+const QUEUE_START_REQUESTS_PER_MINUTE = 5;
+const QUEUE_RATE_INCREASE = 5;
 const ROSTER_REFRESH_SECONDS = 300;
 const LOCK_SECONDS = 180;
 const MAX_NOTIFICATIONS_PER_CYCLE = 5;
@@ -1086,6 +1087,7 @@ async function scanQueuedAccount(env, account) {
       source: hatch.source ?? null,
       chance: hatch.chance ?? null,
       hatched_at: Number(hatch.at),
+
       raw: hatch
     };
 
@@ -1210,17 +1212,14 @@ async function runQueueCycle(env, source = "scheduled") {
 
     const desiredBudget = Math.max(
       QUEUE_MIN_REQUESTS_PER_MINUTE,
-      Math.min(
-        QUEUE_MAX_REQUESTS_PER_MINUTE,
-        Math.ceil(accountCount / QUEUE_TARGET_CYCLE_MINUTES)
-      )
+      Math.min(QUEUE_MAX_REQUESTS_PER_MINUTE, accountCount || 1)
     );
 
     let adaptive = await getState(env, "adaptive_rate", null);
 
     if (!adaptive) {
       adaptive = {
-        requestsPerMinute: Math.min(5, desiredBudget),
+        requestsPerMinute: Math.min(QUEUE_START_REQUESTS_PER_MINUTE, desiredBudget),
         cooldownUntil: 0,
         total429: 0,
         last429At: 0
@@ -1243,7 +1242,6 @@ async function runQueueCycle(env, source = "scheduled") {
         status: "cooldown",
         source,
         accountsTotal: accountCount,
-        targetCycleMinutes: QUEUE_TARGET_CYCLE_MINUTES,
         currentRequestsPerMinute: adaptive.requestsPerMinute,
         cooldownUntil: adaptive.cooldownUntil,
         pendingNotifications: Number(pending?.count || 0),
@@ -1373,7 +1371,7 @@ async function runQueueCycle(env, source = "scheduled") {
     if (!rateLimited && checked > 0) {
       adaptive.requestsPerMinute = Math.min(
         desiredBudget,
-        Number(adaptive.requestsPerMinute || 1) + 1
+        Number(adaptive.requestsPerMinute || QUEUE_START_REQUESTS_PER_MINUTE) + QUEUE_RATE_INCREASE
       );
 
       adaptive.cooldownUntil = 0;
@@ -1401,7 +1399,6 @@ async function runQueueCycle(env, source = "scheduled") {
       accountsTotal: accountCount,
       linkedAccountsFound: roster?.linkedAccountsFound || 0,
       accountsCheckedThisRun: checked,
-      targetCycleMinutes: QUEUE_TARGET_CYCLE_MINUTES,
       desiredRequestsPerMinute: desiredBudget,
       currentRequestsPerMinute: adaptive.requestsPerMinute,
       requestIntervalMs: intervalMs,
