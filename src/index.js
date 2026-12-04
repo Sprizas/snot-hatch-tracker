@@ -58,53 +58,65 @@ export default {
     }
 
     if (url.pathname === "/api/player") {
-      const username = (url.searchParams.get("username") || "").trim();
+  const username = (url.searchParams.get("username") || "").trim();
 
-      if (!username || username.length > 40) {
-        return json({ ok: false, error: "Enter a valid player username." }, 400);
-      }
+  if (!username || username.length > 40) {
+    return json({ ok: false, error: "Enter a valid player username." }, 400);
+  }
 
-      try {
-        const hatchUrl = new URL(API_BASE);
-        hatchUrl.searchParams.set("r", "hatches");
-        hatchUrl.searchParams.set("limit", "60");
-        hatchUrl.searchParams.set("kind", "pets");
-        hatchUrl.searchParams.set("q", username);
+  try {
+    const account = await resolveRobloxAccount(username);
 
-        const response = await fetch(hatchUrl);
-        if (!response.ok) throw new Error(`Pets Universe returned HTTP ${response.status}`);
-
-        const result = await response.json();
-        if (!result.ok || !Array.isArray(result.list)) {
-          throw new Error("Unexpected hatch API response.");
-        }
-
-        return json({
-          ok: true,
-          username,
-          count: result.list.length,
-          limit: 60,
-          hatches: result.list
-            .filter(h => h.id && Number.isFinite(Number(h.at)))
-            .map(h => parseHatch({
-              id: String(h.id),
-              user_id: String(h.uid || ""),
-              username: h.name || username,
-              display_name: h.display || username,
-              pet: h.pet ?? null,
-              pretty: h.pretty ?? null,
-              rarity: h.rarity ?? null,
-              serial: h.serial ?? null,
-              source: h.source ?? null,
-              chance: h.chance ?? null,
-              hatched_at: Number(h.at),
-              raw_json: JSON.stringify(h)
-            }))
-        });
-      } catch (error) {
-        return json({ ok: false, error: error.message }, 502);
-      }
+    if (!account) {
+      return json({
+        ok: false,
+        error: "Could not find that Roblox account."
+      }, 404);
     }
+
+    const linked = await env.DB.prepare(`
+      SELECT user_id, username, linked_at
+      FROM discord_links
+      WHERE user_id = ?
+      LIMIT 1
+    `).bind(account.user_id).first();
+
+    if (!linked) {
+      return json({
+        ok: true,
+        linked: false,
+        message: "account not linked to snot hatch tracker",
+        username: account.username
+      });
+    }
+
+    const result = await env.DB.prepare(`
+      SELECT id, user_id, username, display_name,
+        pet, pretty, rarity, serial, source,
+        chance, hatched_at, raw_json
+      FROM hatches
+      WHERE user_id = ?
+      ORDER BY hatched_at DESC
+      LIMIT 10000
+    `).bind(account.user_id).all();
+
+    return json({
+      ok: true,
+      linked: true,
+      player: {
+        user_id: account.user_id,
+        username: linked.username,
+        display_name: account.display_name,
+        linked_at: Number(linked.linked_at)
+      },
+      count: (result.results || []).length,
+      hatches: (result.results || []).map(parseHatch)
+    });
+
+  } catch (error) {
+    return json({ ok: false, error: error.message }, 500);
+  }
+}
 
     if (url.pathname === "/sync" && request.method === "POST") {
       if (!env.ADMIN_TOKEN || request.headers.get("Authorization") !== `Bearer ${env.ADMIN_TOKEN}`) {
