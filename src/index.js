@@ -196,6 +196,9 @@ async function handleDiscordInteraction(request, env, ctx) {
 
   if (command === "link") return handleLinkCommand(interaction, env);
   if (command === "unlink") return handleUnlinkCommand(interaction, env);
+  if (command === "my-accounts") return handleMyAccountsCommand(interaction, env);
+  if (command === "allow-alts") return handleAltPermissionCommand(interaction, env, true);
+  if (command === "disallow-alts") return handleAltPermissionCommand(interaction, env, false);
   if (command === "test-hatch") return handleTestHatchCommand(interaction, env, ctx);
 
   return json({
@@ -313,101 +316,127 @@ async function editOriginalInteractionResponse(interaction, env, content) {
   }
 }
 
+async function resolveRobloxAccount(username) {
+  const response = await fetch("https://users.roblox.com/v1/usernames/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ usernames: [username], excludeBannedUsers: false })
+  });
+  if (!response.ok) throw new Error(`Roblox account lookup failed (HTTP ${response.status}).`);
+  const result = await response.json();
+  const account = result.data?.[0];
+  if (!account || String(account.requestedUsername || "").toLowerCase() !== username.toLowerCase()) return null;
+  return {
+    user_id: String(account.id),
+    username: String(account.name || username),
+    display_name: String(account.displayName || account.name || username)
+  };
+}
+
 async function handleLinkCommand(interaction, env) {
-  const username = String(
-    interaction.data?.options?.find(option => option.name === "username")?.value || ""
-  ).trim();
-
+  const username = String(interaction.data?.options?.find(option => option.name === "username")?.value || "").trim();
   const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
-
   if (!discordId) return discordReply("Couldn't identify your Discord account.");
-
-  if (!username || username.length > 40) {
-    return discordReply("Please enter a valid Roblox username.");
-  }
+  if (!username || username.length > 40) return discordReply("Please enter a valid Roblox username.");
 
   try {
-    const discordLink = await env.DB.prepare(`
-      SELECT username FROM discord_links
-      WHERE discord_id = ?
-      LIMIT 1
-    `).bind(discordId).first();
+    const [existingLinks, permission] = await Promise.all([
+      env.DB.prepare(`SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC`).bind(discordId).all(),
+      env.DB.prepare(`SELECT discord_id FROM discord_alt_permissions WHERE discord_id = ?`).bind(discordId).first()
+    ]);
+    const linked = existingLinks.results || [];
 
-    if (discordLink) {
-      return discordReply(
-        `Your Discord account is already linked to **${discordLink.username}**. Use **/unlink** before linking another Roblox account.`
-      );
+    if (linked.some(account => account.username.toLowerCase() === username.toLowerCase())) {
+      return discordReply(`**${username}** is already linked to your Discord account.`);
+    }
+    if (linked.length > 0 && !permission) {
+      return discordReply("Your Discord account is only allowed to link one Roblox account. Ask a server administrator to enable alt linking for you.");
     }
 
-    const member = await env.DB.prepare(`
-      SELECT user_id, username, display_name
-      FROM members
-      WHERE username = ? COLLATE NOCASE
-      LIMIT 1
-    `).bind(username).first();
+    const account = await resolveRobloxAccount(username);
+    if (!account) return discordReply(`I couldn't find an exact Roblox username match for **${username}**. Check the spelling and try again.`);
 
-    if (!member) {
-      return discordReply(
-        `I couldn't find **${username}** in the SNOT clan. Check the spelling and try again.`
-      );
-    }
-
-    const existing = await env.DB.prepare(`
-      SELECT discord_id
-      FROM discord_links
-      WHERE user_id = ?
-      LIMIT 1
-    `).bind(member.user_id).first();
-
-    if (existing) {
-      return discordReply(
-        `The Roblox account **${member.username}** is already linked to another Discord account. Ask an admin for help.`
-      );
+    const claimed = await env.DB.prepare(`SELECT discord_id FROM discord_links WHERE user_id = ? LIMIT 1`).bind(account.user_id).first();
+    if (claimed && String(claimed.discord_id) !== discordId) {
+      return discordReply(`The Roblox account **${account.username}** is already linked to another Discord account.`);
     }
 
     await env.DB.prepare(`
       INSERT INTO discord_links (discord_id, user_id, username, linked_at)
       VALUES (?, ?, ?, ?)
-    `).bind(
-      discordId,
-      member.user_id,
-      member.username,
-      Math.floor(Date.now() / 1000)
-    ).run();
+      ON CONFLICT(user_id) DO UPDATE SET
+        discord_id = excluded.discord_id,
+        username = excluded.username,
+        linked_at = excluded.linked_at
+    `).bind(discordId, account.user_id, account.username, Math.floor(Date.now() / 1000)).run();
 
-    return discordReply(
-      `Successfully linked your Discord account to Roblox player **${member.username}**!\n\nUse **/unlink** if you ever want to change your linked Roblox account.`
-    );
+    return discordReply(`Successfully linked **${account.username}** to your Discord account!\nYour linked accounts: ${linked.length + 1}.`);
   } catch (error) {
     return discordReply(`Something went wrong while linking your account: ${error.message}`);
   }
 }
 
 async function handleUnlinkCommand(interaction, env) {
+  const username = String(interaction.data?.options?.find(option => option.name === "username")?.value || "").trim();
   const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
-
   if (!discordId) return discordReply("Couldn't identify your Discord account.");
+  if (!username) return discordReply("Enter the Roblox username you want to unlink.");
 
   try {
-    const existing = await env.DB.prepare(`
-      SELECT username FROM discord_links
-      WHERE discord_id = ?
-      LIMIT 1
-    `).bind(discordId).first();
+    const result = await env.DB.prepare(`
+      DELETE FROM discord_links WHERE discord_id = ? AND username = ? COLLATE NOCASE
+    `).bind(discordId, username).run();
+    if (!(result.meta?.changes || 0)) return discordReply(`I couldn't find **${username}** linked to your Discord account.`);
 
-    if (!existing) {
-      return discordReply("You don't currently have a linked Roblox account.");
-    }
-
-    await env.DB.prepare(`
-      DELETE FROM discord_links WHERE discord_id = ?
-    `).bind(discordId).run();
-
-    return discordReply(
-      `Successfully unlinked **${existing.username}** from your Discord account. You can now use **/link username** to link another account.`
-    );
+    const remaining = await env.DB.prepare(`
+      SELECT username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC
+    `).bind(discordId).all();
+    const names = (remaining.results || []).map(account => account.username);
+    return discordReply(names.length
+      ? `Unlinked **${username}**. Still linked: ${names.join(", ")}.`
+      : `Unlinked **${username}**. You have no Roblox accounts linked now.`);
   } catch (error) {
     return discordReply(`Something went wrong while unlinking your account: ${error.message}`);
+  }
+}
+
+async function handleMyAccountsCommand(interaction, env) {
+  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
+  if (!discordId) return discordReply("Couldn't identify your Discord account.");
+  try {
+    const [links, permission] = await Promise.all([
+      env.DB.prepare(`SELECT username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC`).bind(discordId).all(),
+      env.DB.prepare(`SELECT discord_id FROM discord_alt_permissions WHERE discord_id = ?`).bind(discordId).first()
+    ]);
+    const accounts = links.results || [];
+    const list = accounts.length ? accounts.map((account, index) => `${index + 1}. **${account.username}**`).join("\n") : "No Roblox accounts linked.";
+    return discordReply(`**Your linked Roblox accounts**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\nUse **/link username** to add an account and **/unlink username** to remove one.`, true);
+  } catch (error) {
+    return discordReply(`Couldn't load your linked accounts: ${error.message}`, true);
+  }
+}
+
+async function handleAltPermissionCommand(interaction, env, enable) {
+  if (!isDiscordAdministrator(interaction)) return discordReply("Only server administrators can use this command.", true);
+  const targetId = String(interaction.data?.options?.find(option => option.name === "user")?.value || "");
+  const actorId = String(interaction.member?.user?.id || interaction.user?.id || "");
+  if (!targetId) return discordReply("Select a Discord user.", true);
+
+  try {
+    if (enable) {
+      await env.DB.prepare(`
+        INSERT INTO discord_alt_permissions (discord_id, granted_by, granted_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(discord_id) DO UPDATE SET
+          granted_by = excluded.granted_by, granted_at = excluded.granted_at
+      `).bind(targetId, actorId, Math.floor(Date.now() / 1000)).run();
+      return discordReply(`Alt linking enabled for <@${targetId}>. They can now link multiple Roblox accounts.`);
+    }
+
+    await env.DB.prepare(`DELETE FROM discord_alt_permissions WHERE discord_id = ?`).bind(targetId).run();
+    return discordReply(`Alt linking disabled for <@${targetId}>. Their already-linked accounts remain linked; they just cannot add more.`);
+  } catch (error) {
+    return discordReply(`Couldn't update alt permissions: ${error.message}`, true);
   }
 }
 
@@ -442,17 +471,26 @@ async function registerDiscordCommands(request, env) {
         body: JSON.stringify([
           {
             name: "link",
-            description: "Link your Roblox account to Discord",
-            options: [{
-              type: 3,
-              name: "username",
-              description: "Your Roblox username",
-              required: true
-            }]
+            description: "Link a Roblox account to your Discord account",
+            options: [{ type: 3, name: "username", description: "Roblox username to link", required: true }]
           },
           {
             name: "unlink",
-            description: "Unlink your Roblox account from Discord"
+            description: "Unlink one Roblox account",
+            options: [{ type: 3, name: "username", description: "Roblox username to unlink", required: true }]
+          },
+          { name: "my-accounts", description: "Show your linked Roblox accounts" },
+          {
+            name: "allow-alts",
+            description: "Allow a Discord user to link multiple Roblox accounts",
+            default_member_permissions: "8",
+            options: [{ type: 6, name: "user", description: "Discord user who can link alts", required: true }]
+          },
+          {
+            name: "disallow-alts",
+            description: "Disable multiple Roblox accounts for a Discord user",
+            default_member_permissions: "8",
+            options: [{ type: 6, name: "user", description: "Discord user to restrict to one account", required: true }]
           },
           {
             name: "test-hatch",
@@ -475,7 +513,7 @@ async function registerDiscordCommands(request, env) {
 
     return json({
       ok: true,
-      message: "Discord /link, /unlink and /test-hatch commands registered.",
+      message: "Discord /link, /unlink, /my-accounts, /allow-alts, /disallow-alts and /test-hatch commands registered.",
       commands: result
     });
   } catch (error) {
@@ -793,44 +831,64 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
 async function collect(env) {
   const clanResponse = await fetch(`${API_BASE}?r=clan&id=${CLAN_ID}`);
   if (!clanResponse.ok) throw new Error("Clan API request failed");
-
   const clanData = await clanResponse.json();
-  if (!clanData.ok || !Array.isArray(clanData.clan.members)) {
-    throw new Error("Unexpected clan API response");
-  }
+  if (!clanData.ok || !Array.isArray(clanData.clan.members)) throw new Error("Unexpected clan API response");
 
   const [valueItems, linksResult] = await Promise.all([
     fetchValueItems(),
-    env.DB.prepare(`
-      SELECT user_id, discord_id
-      FROM discord_links
-    `).all()
+    env.DB.prepare(`SELECT user_id, discord_id, username FROM discord_links`).all()
   ]);
 
-  const discordLinks = new Map(
-    (linksResult.results || []).map(link => [
-      String(link.user_id),
-      String(link.discord_id)
-    ])
-  );
+  const discordLinks = new Map((linksResult.results || []).map(link => [String(link.user_id), String(link.discord_id)]));
+  const accounts = new Map();
+
+  for (const member of clanData.clan.members) {
+    if (member.u == null || !member.n) continue;
+    const userId = String(member.u);
+    accounts.set(userId, {
+      userId,
+      username: String(member.n),
+      displayName: String(member.d || member.n),
+      isClanMember: true
+    });
+  }
+
+  for (const link of linksResult.results || []) {
+    const userId = String(link.user_id || "");
+    if (!userId) continue;
+    const current = accounts.get(userId);
+    if (current) {
+      current.username = String(link.username || current.username);
+    } else {
+      accounts.set(userId, {
+        userId,
+        username: String(link.username),
+        displayName: String(link.username),
+        isClanMember: false
+      });
+    }
+  }
 
   let savedHatches = 0;
   let notificationsSent = 0;
+  let ignoredMismatchedHatches = 0;
+  let ignoredUnidentifiedHatches = 0;
   const notificationErrors = [];
-  const failedMembers = [];
+  const failedAccounts = [];
+  const accountsChecked = accounts.size;
 
-  for (const member of clanData.clan.members) {
-    const username = member.n;
-    const userId = String(member.u);
-    if (!username || !userId) continue;
+  for (const account of accounts.values()) {
+    const { userId, username, displayName, isClanMember } = account;
 
-    await env.DB.prepare(`
-      INSERT INTO members (user_id, username, display_name)
-      VALUES (?, ?, ?)
-      ON CONFLICT(user_id) DO UPDATE SET
-        username = excluded.username,
-        display_name = excluded.display_name
-    `).bind(userId, username, member.d || username).run();
+    // Keep the public clan-member list limited to actual clan members.
+    if (isClanMember) {
+      await env.DB.prepare(`
+        INSERT INTO members (user_id, username, display_name)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          username = excluded.username, display_name = excluded.display_name
+      `).bind(userId, username, displayName).run();
+    }
 
     try {
       const hatchUrl = new URL(API_BASE);
@@ -841,54 +899,48 @@ async function collect(env) {
 
       const response = await fetch(hatchUrl);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
       const data = await response.json();
-      if (!data.ok || !Array.isArray(data.list)) {
-        throw new Error("Unexpected hatch API response");
+      if (!data.ok || !Array.isArray(data.list)) throw new Error("Unexpected hatch API response");
+
+      const verifiedHatches = [];
+      for (const hatch of data.list) {
+        if (!hatch.id || !Number.isFinite(Number(hatch.at))) continue;
+        if (hatch.uid == null || String(hatch.uid).trim() === "") {
+          ignoredUnidentifiedHatches++;
+          continue;
+        }
+        if (String(hatch.uid) !== userId) {
+          ignoredMismatchedHatches++;
+          continue;
+        }
+        verifiedHatches.push(hatch);
       }
 
-      const newHatches = data.list.filter(h =>
-        h.id && Number.isFinite(Number(h.at))
-      );
-
-      const statements = newHatches.map(h => env.DB.prepare(`
+      const statements = verifiedHatches.map(h => env.DB.prepare(`
         INSERT OR IGNORE INTO hatches (
-          id, user_id, username, display_name,
-          pet, pretty, rarity, serial, source,
-          chance, hatched_at, raw_json
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, user_id, username, display_name, pet, pretty, rarity, serial,
+          source, chance, hatched_at, raw_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        String(h.id),
-        String(h.uid ?? member.u),
-        h.name || username,
-        h.display || member.d || username,
-        h.pet ?? null,
-        h.pretty ?? null,
-        h.rarity ?? null,
-        h.serial == null ? null : Number(h.serial),
-        h.source ?? null,
-        h.chance == null ? null : String(h.chance),
-        Number(h.at),
-        JSON.stringify(h)
+        String(h.id), userId, h.name || username, h.display || displayName,
+        h.pet ?? null, h.pretty ?? null, h.rarity ?? null,
+        h.serial == null ? null : Number(h.serial), h.source ?? null,
+        h.chance == null ? null : String(h.chance), Number(h.at), JSON.stringify(h)
       ));
 
       for (let i = 0; i < statements.length; i += 50) {
-        const batchHatches = newHatches.slice(i, i + 50);
+        const batchHatches = verifiedHatches.slice(i, i + 50);
         const results = await env.DB.batch(statements.slice(i, i + 50));
-
         for (let j = 0; j < results.length; j++) {
-          const changes = results[j].meta?.changes || 0;
-          if (!changes) continue;
-
+          if (!(results[j].meta?.changes || 0)) continue;
           savedHatches++;
 
           const sourceHatch = batchHatches[j];
           const hatch = parseHatch({
             id: String(sourceHatch.id),
-            user_id: String(sourceHatch.uid ?? member.u),
+            user_id: userId,
             username: sourceHatch.name || username,
-            display_name: sourceHatch.display || member.d || username,
+            display_name: sourceHatch.display || displayName,
             pet: sourceHatch.pet ?? null,
             pretty: sourceHatch.pretty ?? null,
             rarity: sourceHatch.rarity ?? null,
@@ -899,33 +951,34 @@ async function collect(env) {
             raw_json: JSON.stringify(sourceHatch)
           });
 
-          const linkedDiscordId = discordLinks.get(String(hatch.user_id)) || null;
+          const linkedDiscordId = discordLinks.get(userId);
+          if (!linkedDiscordId) continue;
 
           try {
             await sendHatchNotification(env, hatch, linkedDiscordId, valueItems);
             notificationsSent++;
           } catch (error) {
-            notificationErrors.push({
-              username: hatch.username,
-              pet: hatch.pretty || hatch.pet,
-              error: error.message
-            });
+            notificationErrors.push({ username: hatch.username, pet: hatch.pretty || hatch.pet, error: error.message });
             console.error("Hatch notification error:", error.message);
           }
         }
       }
     } catch (error) {
-      failedMembers.push({ username, error: error.message });
+      failedAccounts.push({ username, userId, error: error.message });
     }
   }
 
   return {
     clan: clanData.clan.name,
-    membersFound: clanData.clan.members.length,
+    clanMembersFound: clanData.clan.members.length,
+    accountsChecked,
+    linkedAccountsChecked: (linksResult.results || []).length,
     newHatchesSaved: savedHatches,
     notificationsSent,
+    ignoredMismatchedHatches,
+    ignoredUnidentifiedHatches,
     notificationErrors,
-    failedMembers,
+    failedAccounts,
     completedAt: new Date().toISOString()
   };
 }
