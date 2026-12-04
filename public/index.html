@@ -144,7 +144,9 @@ function normalizeName(v){
 }
 
 function showTab(name,button){
-  ["clan","members"].forEach(id=>$(id).classList.toggle("hidden",id!==name));
+  ["clan","members","players"].forEach(id=>
+    $(id).classList.toggle("hidden",id!==name)
+  );
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
   button.classList.add("active");
 }
