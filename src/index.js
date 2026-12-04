@@ -1,3 +1,4 @@
+
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const DISCORD_CHANNEL_ID = "1578048177167273987";
@@ -248,6 +249,8 @@ async function handleTestHatchCommand(interaction, env, ctx) {
         hatched_at: now,
         raw: {
           luck: 890.29999429453,
+
+
           sluck: 1.5,
           opened: 25837487,
           opened_label: "Total Eggs Opened",
@@ -497,6 +500,7 @@ async function registerDiscordCommands(request, env) {
     );
 
     const result = await response.json();
+
 
     if (!response.ok) {
       return json({
@@ -749,6 +753,7 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
     fields.push({ name: "Egg", value: String(hatch.source), inline: true });
   }
 
+
   const luck = formatMultiplier(raw.luck);
   if (luck) fields.push({ name: "Luck", value: luck, inline: true });
 
@@ -998,9 +1003,12 @@ function getRetryAfterSeconds(response) {
 
   const date = Date.parse(header);
   return Number.isFinite(date)
+
+
     ? Math.max(1, Math.ceil((date - Date.now()) / 1000))
     : 60;
 }
+
 async function scanQueuedAccount(env, account) {
   const hatchUrl = new URL(API_BASE);
   hatchUrl.searchParams.set("r", "hatches");
@@ -1029,6 +1037,9 @@ async function scanQueuedAccount(env, account) {
   let ignoredMismatched = 0;
   let ignoredUnidentified = 0;
 
+  const discordId = account.discord_id ? String(account.discord_id) : null;
+  const linkedAt = Number(account.linked_at) || 0;
+
   for (const hatch of data.list) {
     if (!hatch.id || !Number.isFinite(Number(hatch.at))) continue;
 
@@ -1044,6 +1055,23 @@ async function scanQueuedAccount(env, account) {
 
     const now = Math.floor(Date.now() / 1000);
 
+    const payload = {
+      id: String(hatch.id),
+      user_id: String(account.user_id),
+      username: hatch.name || account.username,
+      display_name: hatch.display || account.display_name || account.username,
+      pet: hatch.pet ?? null,
+      pretty: hatch.pretty ?? null,
+      rarity: hatch.rarity ?? null,
+      serial: hatch.serial ?? null,
+      source: hatch.source ?? null,
+      chance: hatch.chance ?? null,
+      hatched_at: Number(hatch.at),
+      raw: hatch
+    };
+
+    // Save the hatch first. Only a genuinely new database row may trigger
+    // a notification, so previously saved hatches cannot be re-notified.
     const insert = await env.DB.prepare(`
       INSERT OR IGNORE INTO hatches (
         id, user_id, username, display_name, pet, pretty, rarity, serial,
@@ -1064,32 +1092,16 @@ async function scanQueuedAccount(env, account) {
       JSON.stringify(hatch)
     ).run();
 
-    if (insert.meta?.changes || 0) {
-      saved++;
+    if (!(insert.meta?.changes || 0)) {
+      continue;
     }
 
-    // Retry notification queueing for qualifying hatches even when the hatch
-    // row already exists, in case a previous outbox insert failed.
-    const discordId = account.discord_id ? String(account.discord_id) : null;
-    const linkedAt = Number(account.linked_at) || 0;
+    saved++;
 
-    if (!discordId || Number(hatch.at) <= linkedAt) continue;
-
-    const payload = {
-      id: String(hatch.id),
-      user_id: String(account.user_id),
-      username: hatch.name || account.username,
-      display_name: hatch.display || account.display_name || account.username,
-      pet: hatch.pet ?? null,
-      pretty: hatch.pretty ?? null,
-      rarity: hatch.rarity ?? null,
-      serial: hatch.serial ?? null,
-      source: hatch.source ?? null,
-      chance: hatch.chance ?? null,
-      hatched_at: Number(hatch.at),
-
-      raw: hatch
-    };
+    // Do not notify for hatches from before this Discord account was linked.
+    if (!discordId || Number(hatch.at) <= linkedAt) {
+      continue;
+    }
 
     const queued = await env.DB.prepare(`
       INSERT OR IGNORE INTO hatch_notification_outbox (
@@ -1104,7 +1116,9 @@ async function scanQueuedAccount(env, account) {
       now
     ).run();
 
-    if (queued.meta?.changes || 0) notificationsQueued++;
+    if (queued.meta?.changes || 0) {
+      notificationsQueued++;
+    }
   }
 
   return {
@@ -1241,6 +1255,8 @@ async function runQueueCycle(env, source = "scheduled") {
       return {
         status: "cooldown",
         source,
+
+
         accountsTotal: accountCount,
         currentRequestsPerMinute: adaptive.requestsPerMinute,
         cooldownUntil: adaptive.cooldownUntil,
