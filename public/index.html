@@ -925,18 +925,29 @@ async function drawInfographic(kind,member,hatches){
 }
 
 async function exportPNG(kind,button){
-  const member=kind==="member"
-    ?data.members.find(m=>String(m.user_id)===$("memberSelect").value)
-    :null;
+  const isPlayer=kind==="player";
+
+  const member=isPlayer
+    ?searchedPlayer
+    :kind==="member"
+      ?data.members.find(m=>String(m.user_id)===$("memberSelect").value)
+      :null;
 
   if(kind==="member"&&!member){
     alert("Choose a member first.");
     return;
   }
 
-  const hatches=kind==="member"
-    ?memberHatches(member)
-    :filtered(data.hatches);
+  if(isPlayer&&!searchedPlayer){
+    alert("Search for a linked player first.");
+    return;
+  }
+
+  const hatches=isPlayer
+    ?searchedPlayerHatches
+    :kind==="member"
+      ?memberHatches(member)
+      :filtered(data.hatches);
 
   if(!hatches.length){
     alert("There are no hatches to export for this selection.");
@@ -948,16 +959,23 @@ async function exportPNG(kind,button){
   button.textContent="Creating PNG...";
 
   try{
-    const canvas=await drawInfographic(kind,member,hatches);
+    const canvas=await drawInfographic(
+      isPlayer?"member":kind,
+      member,
+      hatches
+    );
+
     const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
     if(!blob)throw new Error("PNG creation failed");
 
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
     a.href=url;
-    a.download=kind==="member"
+    a.download=isPlayer
       ?`SNOT-${member.username}-recap.png`
-      :"SNOT-clan-recap.png";
+      :kind==="member"
+        ?`SNOT-${member.username}-recap.png`
+        :"SNOT-clan-recap.png";
 
     document.body.appendChild(a);
     a.click();
