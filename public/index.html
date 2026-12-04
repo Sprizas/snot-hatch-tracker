@@ -967,10 +967,10 @@ async function exportPNG(kind,button){
   }
 
   const hatches=isPlayer
-    ?searchedPlayerHatches
-    :kind==="member"
-      ?memberHatches(member)
-      :filtered(data.hatches);
+  ?searchedPlayerHatches
+  :kind==="member"
+    ?memberHatches(member)
+    :clanHatches();
 
   if(!hatches.length){
     alert("There are no hatches to export for this selection.");
