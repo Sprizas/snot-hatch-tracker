@@ -132,6 +132,8 @@ button:disabled{opacity:.5;cursor:wait}
 const data={members:[],hatches:[],values:[]};
 const $=id=>document.getElementById(id);
 let valueIndex=new Map();
+let searchedPlayer=null;
+let searchedPlayerHatches=[];
 
 function esc(v){
   return String(v??"—").replace(/[&<>"']/g,c=>({
