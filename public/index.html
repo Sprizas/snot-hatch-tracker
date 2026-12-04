@@ -511,8 +511,18 @@ function haulHTML(hatches){
   `).join("")||'<div class="muted">No records found.</div>';
 }
 
+function clanHatches(){
+  const clanIds=new Set(
+    data.members.map(m=>String(m.user_id))
+  );
+
+  return filtered(data.hatches.filter(h=>
+    clanIds.has(String(h.user_id))
+  ));
+}
+
 function renderClan(){
-  const hatches=filtered(data.hatches);
+  const hatches=clanHatches();
   const s=getStats(hatches);
 
   $("status").textContent=
