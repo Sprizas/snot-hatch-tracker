@@ -624,7 +624,6 @@ async function registerDiscordCommands(request, env) {
             default_member_permissions: "8",
             options: [{ type: 6, name: "user", description: "Discord user to restrict to one account", required: true }]
           },
-          {
             
 {
   name: "hatches",
