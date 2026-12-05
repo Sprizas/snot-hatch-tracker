@@ -342,34 +342,80 @@ async function resolveRobloxAccount(username) {
   };
 }
 
+
 async function handleHatchesCommand(interaction, env) {
+  const options = interaction.data?.options || [];
   const username = String(
-    interaction.data?.options?.find(option => option.name === "name")?.value || ""
+    options.find(option => option.name === "name")?.value || ""
   ).trim();
 
-  if (!username || username.length > 40) {
-    return discordReply("Please enter a valid Roblox username.");
+  const discordId = String(
+    options.find(option => option.name === "user")?.value || ""
+  ).trim();
+
+  if ((!username && !discordId) || (username && discordId)) {
+    return discordReply("Choose either a Roblox username or a Discord user.");
   }
 
   try {
-    const account = await resolveRobloxAccount(username);
+    let hatches;
+    let title;
 
-    if (!account) {
-      return discordReply(`Couldn't find the Roblox account **${username}**.`);
-    }
+    if (discordId) {
+      const result = await env.DB.prepare(`
+        SELECT h.pet, h.pretty, h.source, h.rarity, h.serial,
+          h.hatched_at, h.raw_json, h.username,
+          l.username AS linked_username
+        FROM hatches h
+        INNER JOIN discord_links l ON l.user_id = h.user_id
+        WHERE l.discord_id = ?
+        ORDER BY h.hatched_at DESC
+        LIMIT 3
+      `).bind(discordId).all();
 
-    const result = await env.DB.prepare(`
-      SELECT pet, pretty, source, rarity, serial, hatched_at, raw_json
-      FROM hatches
-      WHERE user_id = ?
-      ORDER BY hatched_at DESC
-      LIMIT 3
-    `).bind(account.user_id).all();
+      hatches = result.results || [];
 
-    const hatches = result.results || [];
+      if (!hatches.length) {
+        const linked = await env.DB.prepare(`
+          SELECT username FROM discord_links
+          WHERE discord_id = ?
+          ORDER BY linked_at ASC
+        `).bind(discordId).all();
 
-    if (!hatches.length) {
-      return discordReply(`No recorded hatches found for **${account.username}**.`);
+        if (!linked.results?.length) {
+          return discordReply("That Discord user has no linked Roblox accounts.");
+        }
+
+        return discordReply("No recorded hatches found for that user's linked Roblox accounts.");
+      }
+
+      title = `Latest Hatches — ${hatches[0].linked_username || "Discord User"}`;
+    } else {
+      if (username.length > 40) {
+        return discordReply("Please enter a valid Roblox username.");
+      }
+
+      const account = await resolveRobloxAccount(username);
+
+      if (!account) {
+        return discordReply(`Couldn't find the Roblox account **${username}**.`);
+      }
+
+      const result = await env.DB.prepare(`
+        SELECT pet, pretty, source, rarity, serial,
+          hatched_at, raw_json, username
+        FROM hatches
+        WHERE user_id = ?
+        ORDER BY hatched_at DESC
+        LIMIT 3
+      `).bind(account.user_id).all();
+
+      hatches = result.results || [];
+      title = `Latest Hatches — ${account.username}`;
+
+      if (!hatches.length) {
+        return discordReply(`No recorded hatches found for **${account.username}**.`);
+      }
     }
 
     const fields = hatches.map((hatch, index) => {
@@ -388,9 +434,13 @@ async function handleHatchesCommand(interaction, env) {
         ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
         : "Unknown";
 
+      const player = discordId
+        ? `**Player:** ${hatch.linked_username || hatch.username || "Unknown"}\n`
+        : "";
+
       return {
         name: `#${index + 1} — ${pet}`,
-        value: `**Egg:** ${egg}\n**Luck:** ${luck}\n**Time:** ${time}`,
+        value: `${player}**Egg:** ${egg}\n**Luck:** ${luck}\n**Time:** ${time}`,
         inline: false
       };
     });
@@ -399,7 +449,7 @@ async function handleHatchesCommand(interaction, env) {
       type: 4,
       data: {
         embeds: [{
-          title: `Latest Hatches — ${account.username}`,
+          title,
           description: "Showing the 3 most recent recorded hatches.",
           color: 0xF1C40F,
           fields,
@@ -413,6 +463,7 @@ async function handleHatchesCommand(interaction, env) {
     return discordReply(`Couldn't retrieve hatches: ${error.message}`);
   }
 }
+
 
 async function handleLinkCommand(interaction, env) {
   const username = String(interaction.data?.options?.find(option => option.name === "username")?.value || "").trim();
@@ -574,17 +625,26 @@ async function registerDiscordCommands(request, env) {
             options: [{ type: 6, name: "user", description: "Discord user to restrict to one account", required: true }]
           },
           {
-            name: "hatches",
-            description: "Show the 3 most recent hatches of a Roblox player",
-            options: [
-              {
-                type: 3,
-                name: "name",
-                description: "Roblox username",
-                required: true
-              }
-            ]
-          },
+            
+{
+  name: "hatches",
+  description: "Show the 3 most recent hatches of a Roblox player or Discord user",
+  options: [
+    {
+      type: 3,
+      name: "name",
+      description: "Roblox username",
+      required: false
+    },
+    {
+      type: 6,
+      name: "user",
+      description: "Discord user with linked Roblox accounts",
+      required: false
+    }
+  ]
+},
+
           {
             name: "test-hatch",
             description: "Send a sample hatch notification (administrators only)",
