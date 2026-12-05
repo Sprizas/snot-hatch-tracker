@@ -1535,7 +1535,32 @@ function json(data, status = 200, maxAge = 0) {
       "cache-control": maxAge ? `public, max-age=${maxAge}` : "no-store"
     }
   });
-  }account.name || username),
+}
+
+async function resolveRobloxAccount(username) {
+  const response = await fetch("https://users.roblox.com/v1/usernames/users", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({
+      usernames: [username],
+      excludeBannedUsers: false
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error(`Roblox lookup failed (${response.status})`);
+  }
+
+  const data = await response.json();
+  const account = data.data?.[0];
+
+  if (!account) return null;
+
+  return {
+    user_id: String(account.id),
+    username: String(account.name || username),
     display_name: String(account.displayName || account.name || username)
   };
 }
