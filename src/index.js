@@ -1,8 +1,16 @@
 
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
-const DISCORD_CHANNEL_ID = "1578048177167273987";
+const SNOT_GUILD_ID = "1562813113085071500";
+const SNOT_CHANNEL_ID = "1578048177167273987";
 const PUBLIC_BASE_URL = "https://snot-hatch-tracker.sprizas15.workers.dev";
+
+const QUEUE_MIN_REQUESTS_PER_MINUTE = 1;
+const QUEUE_MAX_REQUESTS_PER_MINUTE = 60;
+const QUEUE_START_REQUESTS_PER_MINUTE = 5;
+const QUEUE_RATE_INCREASE = 5;
+const ROSTER_REFRESH_SECONDS = 300;
+const LOCK_SECONDS = 180;
 
 export default {
   async fetch(request, env, ctx) {
@@ -21,14 +29,18 @@ export default {
     if (url.pathname === "/api/values") return getValues();
 
     if (url.pathname === "/health") {
-      const members = await env.DB.prepare("SELECT COUNT(*) AS count FROM members").first();
-      const hatches = await env.DB.prepare("SELECT COUNT(*) AS count FROM hatches").first();
+      const [members, hatches, deliveries] = await Promise.all([
+        env.DB.prepare("SELECT COUNT(*) AS count FROM members").first(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM hatches").first(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM hatch_notification_deliveries WHERE status = 'pending'").first()
+      ]);
 
       return json({
         ok: true,
         service: "snot-hatch-tracker",
-        members: members.count,
-        hatches: hatches.count
+        members: Number(members?.count || 0),
+        hatches: Number(hatches?.count || 0),
+        pendingDeliveries: Number(deliveries?.count || 0)
       });
     }
 
@@ -85,7 +97,7 @@ export default {
           return json({
             ok: true,
             linked: false,
-            message: "account not linked to snot hatch tracker",
+            message: "account not linked to hatch tracker",
             username: account.username
           });
         }
@@ -112,7 +124,6 @@ export default {
           count: (result.results || []).length,
           hatches: (result.results || []).map(parseHatch)
         });
-
       } catch (error) {
         return json({ ok: false, error: error.message }, 500);
       }
@@ -123,8 +134,17 @@ export default {
         return json({ ok: false, error: "Unauthorized" }, 401);
       }
 
-      ctx.waitUntil(runQueueCycle(env, "manual").catch(error => console.error("Manual queue cycle failed:", error.message)));
-      return json({ ok: true, status: "started", message: "A queue cycle has been started in the background." });
+      ctx.waitUntil(
+        runQueueCycle(env, "manual").catch(error =>
+          console.error("Manual queue cycle failed:", error.message)
+        )
+      );
+
+      return json({
+        ok: true,
+        status: "started",
+        message: "A queue cycle has been started in the background."
+      });
     }
 
     if (env.ASSETS) return env.ASSETS.fetch(request);
@@ -173,19 +193,27 @@ function hexToBytes(hex) {
   }
 
   const bytes = new Uint8Array(hex.length / 2);
+
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
+
   return bytes;
 }
 
 async function handleDiscordInteraction(request, env, ctx) {
   const body = await request.text();
 
-  const valid = await verifyDiscordRequest(request, body, env.DISCORD_PUBLIC_KEY);
+  const valid = await verifyDiscordRequest(
+    request,
+    body,
+    env.DISCORD_PUBLIC_KEY
+  );
+
   if (!valid) return new Response("Invalid request signature.", { status: 401 });
 
   let interaction;
+
   try {
     interaction = JSON.parse(body);
   } catch {
@@ -203,6 +231,7 @@ async function handleDiscordInteraction(request, env, ctx) {
 
   const command = interaction.data?.name;
 
+  if (command === "setup") return handleSetupCommand(interaction, env);
   if (command === "link") return handleLinkCommand(interaction, env);
   if (command === "unlink") return handleUnlinkCommand(interaction, env);
   if (command === "my-accounts") return handleMyAccountsCommand(interaction, env);
@@ -211,10 +240,19 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (command === "test-hatch") return handleTestHatchCommand(interaction, env, ctx);
   if (command === "hatches") return handleHatchesCommand(interaction, env);
 
-  return json({
-    type: 4,
-    data: { content: "Unknown command." }
-  });
+  return discordReply("Unknown command.");
+}
+
+function getGuildId(interaction) {
+  return String(interaction.guild_id || "");
+}
+
+function getDiscordUserId(interaction) {
+  return String(
+    interaction.member?.user?.id ||
+    interaction.user?.id ||
+    ""
+  );
 }
 
 function isDiscordAdministrator(interaction) {
@@ -226,25 +264,117 @@ function isDiscordAdministrator(interaction) {
   }
 }
 
+async function getGuildSettings(env, guildId) {
+  if (!guildId) return null;
+
+  return env.DB.prepare(`
+    SELECT guild_id, channel_id, configured_by, configured_at
+    FROM hatch_guild_settings
+    WHERE guild_id = ?
+    LIMIT 1
+  `).bind(guildId).first();
+}
+
+async function handleSetupCommand(interaction, env) {
+  if (!isDiscordAdministrator(interaction)) {
+    return discordReply("Only server administrators can configure the tracker.", true);
+  }
+
+  const guildId = getGuildId(interaction);
+  const actorId = getDiscordUserId(interaction);
+  const channelId = String(
+    interaction.data?.options?.find(option => option.name === "channel")?.value || ""
+  );
+
+  if (!guildId || !actorId) {
+    return discordReply("This command must be used inside a Discord server.", true);
+  }
+
+  if (!channelId) {
+    return discordReply("Select a notification channel.", true);
+  }
+
+  if (!env.DISCORD_BOT_TOKEN) {
+    return discordReply("The bot token is not configured.", true);
+  }
+
+  try {
+    const response = await fetch(
+      `https://discord.com/api/v10/channels/${channelId}`,
+      {
+        headers: {
+          Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`
+        }
+      }
+    );
+
+    if (!response.ok) {
+      return discordReply(
+        "I couldn't access that channel. Make sure the bot can view it.",
+        true
+      );
+    }
+
+    const channel = await response.json();
+
+    if (String(channel.guild_id || "") !== guildId) {
+      return discordReply("Choose a channel belonging to this server.", true);
+    }
+
+    if (![0, 5].includes(Number(channel.type))) {
+      return discordReply("Choose a standard text channel or announcement channel.", true);
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+
+    await env.DB.prepare(`
+      INSERT INTO hatch_guild_settings (
+        guild_id, channel_id, configured_by, configured_at
+      )
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(guild_id) DO UPDATE SET
+        channel_id = excluded.channel_id,
+        configured_by = excluded.configured_by,
+        configured_at = excluded.configured_at
+    `).bind(guildId, channelId, actorId, now).run();
+
+    return discordReply(
+      `Tracker configured successfully. Hatch notifications will be sent to <#${channelId}>.\n\nMembers can now use **/link** to subscribe their Roblox accounts in this server.`,
+      true
+    );
+  } catch (error) {
+    console.error("Setup command failed:", error.message);
+    return discordReply(`Couldn't configure the tracker: ${error.message}`, true);
+  }
+}
+
 async function handleTestHatchCommand(interaction, env, ctx) {
   if (!isDiscordAdministrator(interaction)) {
     return discordReply("Only server administrators can use this command.", true);
   }
 
-  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
 
-  if (!discordId) {
-    return discordReply("Couldn't identify your Discord account.", true);
+  if (!guildId || !discordId) {
+    return discordReply("This command must be used inside a Discord server.", true);
+  }
+
+  const settings = await getGuildSettings(env, guildId);
+
+  if (!settings) {
+    return discordReply("This server hasn't been configured yet. An administrator must run **/setup** first.", true);
   }
 
   ctx.waitUntil((async () => {
     try {
       const linked = await env.DB.prepare(`
         SELECT user_id, username
-        FROM discord_links
-        WHERE discord_id = ?
+        FROM hatch_guild_subscriptions
+        WHERE guild_id = ? AND discord_id = ?
+        ORDER BY linked_at ASC
         LIMIT 1
-      `).bind(discordId).first();
+      `).bind(guildId, discordId).first();
 
       const now = Math.floor(Date.now() / 1000);
 
@@ -278,15 +408,16 @@ async function handleTestHatchCommand(interaction, env, ctx) {
         env,
         testHatch,
         linked ? discordId : null,
-        valueItems
+        valueItems,
+        String(settings.channel_id)
       );
 
       await editOriginalInteractionResponse(
         interaction,
         env,
         linked
-          ? "Test hatch sent successfully! Your linked Discord account was pinged."
-          : "Test hatch sent successfully! No ping was included because your Discord account isn't linked with /link."
+          ? "Test hatch sent successfully! Your Discord account was pinged."
+          : "Test hatch sent successfully! No ping was included because you haven't linked an account in this server."
       );
     } catch (error) {
       console.error("Test hatch failed:", error.message);
@@ -319,7 +450,7 @@ async function editOriginalInteractionResponse(interaction, env, content) {
 
   if (!response.ok) {
     console.error(
-      "Could not update test command response:",
+      "Could not update interaction response:",
       response.status,
       (await response.text()).slice(0, 300)
     );
@@ -330,12 +461,26 @@ async function resolveRobloxAccount(username) {
   const response = await fetch("https://users.roblox.com/v1/usernames/users", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ usernames: [username], excludeBannedUsers: false })
+    body: JSON.stringify({
+      usernames: [username],
+      excludeBannedUsers: false
+    })
   });
-  if (!response.ok) throw new Error(`Roblox account lookup failed (HTTP ${response.status}).`);
+
+  if (!response.ok) {
+    throw new Error(`Roblox account lookup failed (HTTP ${response.status}).`);
+  }
+
   const result = await response.json();
   const account = result.data?.[0];
-  if (!account || String(account.requestedUsername || "").toLowerCase() !== username.toLowerCase()) return null;
+
+  if (
+    !account ||
+    String(account.requestedUsername || "").toLowerCase() !== username.toLowerCase()
+  ) {
+    return null;
+  }
+
   return {
     user_id: String(account.id),
     username: String(account.name || username),
@@ -343,9 +488,322 @@ async function resolveRobloxAccount(username) {
   };
 }
 
+async function handleLinkCommand(interaction, env) {
+  const username = String(
+    interaction.data?.options?.find(option => option.name === "username")?.value || ""
+  ).trim();
+
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
+
+  if (!guildId || !discordId) {
+    return discordReply("You must use this command inside a Discord server.", true);
+  }
+
+  if (!username || username.length > 40) {
+    return discordReply("Please enter a valid Roblox username.", true);
+  }
+
+  try {
+    const settings = await getGuildSettings(env, guildId);
+
+    if (!settings) {
+      return discordReply(
+        "This server hasn't been configured yet. Ask an administrator to run **/setup** first.",
+        true
+      );
+    }
+
+    const [existingLinks, permission] = await Promise.all([
+      env.DB.prepare(`
+        SELECT user_id, username
+        FROM hatch_guild_subscriptions
+        WHERE guild_id = ? AND discord_id = ?
+        ORDER BY linked_at ASC
+      `).bind(guildId, discordId).all(),
+
+      env.DB.prepare(`
+        SELECT discord_id
+        FROM discord_guild_alt_permissions
+        WHERE guild_id = ? AND discord_id = ?
+      `).bind(guildId, discordId).first()
+    ]);
+
+    const linked = existingLinks.results || [];
+
+    if (linked.some(account =>
+      String(account.username).toLowerCase() === username.toLowerCase()
+    )) {
+      return discordReply(
+        `**${username}** is already subscribed in this server.`,
+        true
+      );
+    }
+
+    if (linked.length > 0 && !permission) {
+      return discordReply(
+        "You're only allowed to link one Roblox account in this server. Ask a server administrator to enable alt linking for you.",
+        true
+      );
+    }
+
+    const account = await resolveRobloxAccount(username);
+
+    if (!account) {
+      return discordReply(
+        `I couldn't find an exact Roblox username match for **${username}**. Check the spelling and try again.`,
+        true
+      );
+    }
+
+    const claimed = await env.DB.prepare(`
+      SELECT discord_id
+      FROM discord_links
+      WHERE user_id = ?
+      LIMIT 1
+    `).bind(account.user_id).first();
+
+    if (claimed && String(claimed.discord_id) !== discordId) {
+      return discordReply(
+        `The Roblox account **${account.username}** is already owned by another Discord account.`,
+        true
+      );
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+
+    if (!claimed) {
+      await env.DB.prepare(`
+        INSERT INTO discord_links (
+          discord_id, user_id, username, linked_at
+        )
+        VALUES (?, ?, ?, ?)
+      `).bind(discordId, account.user_id, account.username, now).run();
+    }
+
+    await env.DB.prepare(`
+      INSERT INTO hatch_guild_subscriptions (
+        guild_id, discord_id, user_id, username, linked_at
+      )
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(guild_id, user_id) DO NOTHING
+    `).bind(
+      guildId,
+      discordId,
+      account.user_id,
+      account.username,
+      now
+    ).run();
+
+    const subscription = await env.DB.prepare(`
+      SELECT discord_id
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND user_id = ?
+      LIMIT 1
+    `).bind(guildId, account.user_id).first();
+
+    if (!subscription || String(subscription.discord_id) !== discordId) {
+      return discordReply(
+        "That Roblox account is already subscribed by another Discord user in this server.",
+        true
+      );
+    }
+
+    const count = await env.DB.prepare(`
+      SELECT COUNT(*) AS count
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ?
+    `).bind(guildId, discordId).first();
+
+    return discordReply(
+      `Successfully subscribed **${account.username}** in this server!\nYour accounts subscribed here: ${Number(count?.count || 0)}.\n\nYou'll receive notifications in this server for new hatches after linking.`,
+      true
+    );
+  } catch (error) {
+    console.error("Link command failed:", error.message);
+    return discordReply(`Something went wrong while linking your account: ${error.message}`, true);
+  }
+}
+
+async function handleUnlinkCommand(interaction, env) {
+  const username = String(
+    interaction.data?.options?.find(option => option.name === "username")?.value || ""
+  ).trim();
+
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
+
+  if (!guildId || !discordId) {
+    return discordReply("You must use this command inside a Discord server.", true);
+  }
+
+  if (!username) {
+    return discordReply("Enter the Roblox username you want to unlink.", true);
+  }
+
+  try {
+    const account = await env.DB.prepare(`
+      SELECT user_id, username
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ?
+        AND discord_id = ?
+        AND username = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(guildId, discordId, username).first();
+
+    if (!account) {
+      return discordReply(
+        `I couldn't find **${username}** subscribed in this server.`,
+        true
+      );
+    }
+
+    await env.DB.prepare(`
+      DELETE FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ? AND user_id = ?
+    `).bind(guildId, discordId, account.user_id).run();
+
+    const remaining = await env.DB.prepare(`
+      SELECT COUNT(*) AS count
+      FROM hatch_guild_subscriptions
+      WHERE user_id = ?
+    `).bind(account.user_id).first();
+
+    if (Number(remaining?.count || 0) === 0) {
+      await env.DB.prepare(`
+        DELETE FROM discord_links
+        WHERE discord_id = ? AND user_id = ?
+      `).bind(discordId, account.user_id).run();
+    }
+
+    const currentAccounts = await env.DB.prepare(`
+      SELECT username
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ?
+      ORDER BY linked_at ASC
+    `).bind(guildId, discordId).all();
+
+    const names = (currentAccounts.results || []).map(row => row.username);
+
+    return discordReply(
+      names.length
+        ? `Unsubscribed **${account.username}** from this server. Still subscribed here: ${names.join(", ")}.`
+        : `Unsubscribed **${account.username}** from this server. You have no accounts subscribed here.\nYour subscriptions in other servers are unaffected.`,
+      true
+    );
+  } catch (error) {
+    console.error("Unlink command failed:", error.message);
+    return discordReply(`Something went wrong while unlinking your account: ${error.message}`, true);
+  }
+}
+
+async function handleMyAccountsCommand(interaction, env) {
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
+
+  if (!guildId || !discordId) {
+    return discordReply("You must use this command inside a Discord server.", true);
+  }
+
+  try {
+    const [links, permission] = await Promise.all([
+      env.DB.prepare(`
+        SELECT username
+        FROM hatch_guild_subscriptions
+        WHERE guild_id = ? AND discord_id = ?
+        ORDER BY linked_at ASC
+      `).bind(guildId, discordId).all(),
+
+      env.DB.prepare(`
+        SELECT discord_id
+        FROM discord_guild_alt_permissions
+        WHERE guild_id = ? AND discord_id = ?
+      `).bind(guildId, discordId).first()
+    ]);
+
+    const accounts = links.results || [];
+
+    const list = accounts.length
+      ? accounts.map((account, index) =>
+          `${index + 1}. **${account.username}**`
+        ).join("\n")
+      : "No Roblox accounts subscribed in this server.";
+
+    return discordReply(
+      `**Your Roblox subscriptions in this server**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\n\nUse **/link username** to subscribe and **/unlink username** to unsubscribe. Subscriptions in other servers are unaffected.`,
+      true
+    );
+  } catch (error) {
+    console.error("My accounts command failed:", error.message);
+    return discordReply(`Couldn't load your accounts: ${error.message}`, true);
+  }
+}
+
+async function handleAltPermissionCommand(interaction, env, enable) {
+  if (!isDiscordAdministrator(interaction)) {
+    return discordReply("Only server administrators can use this command.", true);
+  }
+
+  const guildId = getGuildId(interaction);
+  const targetId = String(
+    interaction.data?.options?.find(option => option.name === "user")?.value || ""
+  );
+
+  const actorId = getDiscordUserId(interaction);
+
+  if (!guildId || !actorId) {
+    return discordReply("This command must be used inside a Discord server.", true);
+  }
+
+  if (!targetId) {
+    return discordReply("Select a Discord user.", true);
+  }
+
+  try {
+    const settings = await getGuildSettings(env, guildId);
+
+    if (!settings) {
+      return discordReply("An administrator must run **/setup** before using tracker commands.", true);
+    }
+
+    if (enable) {
+      await env.DB.prepare(`
+        INSERT INTO discord_guild_alt_permissions (
+          guild_id, discord_id, granted_by, granted_at
+        )
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+          granted_by = excluded.granted_by,
+          granted_at = excluded.granted_at
+      `).bind(
+        guildId,
+        targetId,
+        actorId,
+        Math.floor(Date.now() / 1000)
+      ).run();
+
+      return discordReply(
+        `Alt linking enabled for <@${targetId}> in this server. They can now subscribe multiple Roblox accounts here.`
+      );
+    }
+
+    await env.DB.prepare(`
+      DELETE FROM discord_guild_alt_permissions
+      WHERE guild_id = ? AND discord_id = ?
+    `).bind(guildId, targetId).run();
+
+    return discordReply(
+      `Alt linking disabled for <@${targetId}> in this server. Their existing subscriptions remain active.`
+    );
+  } catch (error) {
+    console.error("Alt permission command failed:", error.message);
+    return discordReply(`Couldn't update alt permissions: ${error.message}`, true);
+  }
+}
 
 async function handleHatchesCommand(interaction, env) {
   const options = interaction.data?.options || [];
+
   const username = String(
     options.find(option => option.name === "name")?.value || ""
   ).trim();
@@ -353,6 +811,8 @@ async function handleHatchesCommand(interaction, env) {
   const discordId = String(
     options.find(option => option.name === "user")?.value || ""
   ).trim();
+
+  const guildId = getGuildId(interaction);
 
   if ((!username && !discordId) || (username && discordId)) {
     return discordReply("Choose either a Roblox username or a Discord user.");
@@ -363,31 +823,37 @@ async function handleHatchesCommand(interaction, env) {
     let title;
 
     if (discordId) {
+      if (!guildId) {
+        return discordReply("This command must be used inside a Discord server.");
+      }
+
       const result = await env.DB.prepare(`
         SELECT h.pet, h.pretty, h.source, h.rarity, h.serial,
           h.hatched_at, h.raw_json, h.username,
-          l.username AS linked_username
+          s.username AS linked_username
         FROM hatches h
-        INNER JOIN discord_links l ON l.user_id = h.user_id
-        WHERE l.discord_id = ?
+        INNER JOIN hatch_guild_subscriptions s
+          ON s.user_id = h.user_id
+        WHERE s.guild_id = ? AND s.discord_id = ?
         ORDER BY h.hatched_at DESC
         LIMIT 3
-      `).bind(discordId).all();
+      `).bind(guildId, discordId).all();
 
       hatches = result.results || [];
 
       if (!hatches.length) {
         const linked = await env.DB.prepare(`
-          SELECT username FROM discord_links
-          WHERE discord_id = ?
+          SELECT username
+          FROM hatch_guild_subscriptions
+          WHERE guild_id = ? AND discord_id = ?
           ORDER BY linked_at ASC
-        `).bind(discordId).all();
+        `).bind(guildId, discordId).all();
 
         if (!linked.results?.length) {
-          return discordReply("That Discord user has no linked Roblox accounts.");
+          return discordReply("That Discord user has no subscribed Roblox accounts in this server.");
         }
 
-        return discordReply("No recorded hatches found for that user's linked Roblox accounts.");
+        return discordReply("No recorded hatches found for that user's subscribed accounts in this server.");
       }
 
       title = `Latest Hatches — ${hatches[0].linked_username || "Discord User"}`;
@@ -431,6 +897,7 @@ async function handleHatchesCommand(interaction, env) {
       const luck = formatMultiplier(raw.luck) || "Unknown";
 
       const timestamp = Number(hatch.hatched_at);
+
       const time = timestamp
         ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
         : "Unknown";
@@ -458,118 +925,9 @@ async function handleHatchesCommand(interaction, env) {
         }]
       }
     });
-
   } catch (error) {
     console.error("Hatches command failed:", error.message);
     return discordReply(`Couldn't retrieve hatches: ${error.message}`);
-  }
-}
-
-
-async function handleLinkCommand(interaction, env) {
-  const username = String(interaction.data?.options?.find(option => option.name === "username")?.value || "").trim();
-  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
-  if (!discordId) return discordReply("Couldn't identify your Discord account.");
-  if (!username || username.length > 40) return discordReply("Please enter a valid Roblox username.");
-
-  try {
-    const [existingLinks, permission] = await Promise.all([
-      env.DB.prepare(`SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC`).bind(discordId).all(),
-      env.DB.prepare(`SELECT discord_id FROM discord_alt_permissions WHERE discord_id = ?`).bind(discordId).first()
-    ]);
-    const linked = existingLinks.results || [];
-
-    if (linked.some(account => account.username.toLowerCase() === username.toLowerCase())) {
-      return discordReply(`**${username}** is already linked to your Discord account.`);
-    }
-    if (linked.length > 0 && !permission) {
-      return discordReply("Your Discord account is only allowed to link one Roblox account. Ask a server administrator to enable alt linking for you.");
-    }
-
-    const account = await resolveRobloxAccount(username);
-    if (!account) return discordReply(`I couldn't find an exact Roblox username match for **${username}**. Check the spelling and try again.`);
-
-    const claimed = await env.DB.prepare(`SELECT discord_id FROM discord_links WHERE user_id = ? LIMIT 1`).bind(account.user_id).first();
-    if (claimed && String(claimed.discord_id) !== discordId) {
-      return discordReply(`The Roblox account **${account.username}** is already linked to another Discord account.`);
-    }
-
-    await env.DB.prepare(`
-      INSERT INTO discord_links (discord_id, user_id, username, linked_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(user_id) DO UPDATE SET
-        discord_id = excluded.discord_id,
-        username = excluded.username,
-        linked_at = excluded.linked_at
-    `).bind(discordId, account.user_id, account.username, Math.floor(Date.now() / 1000)).run();
-
-    return discordReply(`Successfully linked **${account.username}** to your Discord account!\nYour linked accounts: ${linked.length + 1}.`);
-  } catch (error) {
-    return discordReply(`Something went wrong while linking your account: ${error.message}`);
-  }
-}
-
-async function handleUnlinkCommand(interaction, env) {
-  const username = String(interaction.data?.options?.find(option => option.name === "username")?.value || "").trim();
-  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
-  if (!discordId) return discordReply("Couldn't identify your Discord account.");
-  if (!username) return discordReply("Enter the Roblox username you want to unlink.");
-
-  try {
-    const result = await env.DB.prepare(`
-      DELETE FROM discord_links WHERE discord_id = ? AND username = ? COLLATE NOCASE
-    `).bind(discordId, username).run();
-    if (!(result.meta?.changes || 0)) return discordReply(`I couldn't find **${username}** linked to your Discord account.`);
-
-    const remaining = await env.DB.prepare(`
-      SELECT username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC
-    `).bind(discordId).all();
-    const names = (remaining.results || []).map(account => account.username);
-    return discordReply(names.length
-      ? `Unlinked **${username}**. Still linked: ${names.join(", ")}.`
-      : `Unlinked **${username}**. You have no Roblox accounts linked now.`);
-  } catch (error) {
-    return discordReply(`Something went wrong while unlinking your account: ${error.message}`);
-  }
-}
-
-async function handleMyAccountsCommand(interaction, env) {
-  const discordId = String(interaction.member?.user?.id || interaction.user?.id || "");
-  if (!discordId) return discordReply("Couldn't identify your Discord account.");
-  try {
-    const [links, permission] = await Promise.all([
-      env.DB.prepare(`SELECT username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC`).bind(discordId).all(),
-      env.DB.prepare(`SELECT discord_id FROM discord_alt_permissions WHERE discord_id = ?`).bind(discordId).first()
-    ]);
-    const accounts = links.results || [];
-    const list = accounts.length ? accounts.map((account, index) => `${index + 1}. **${account.username}**`).join("\n") : "No Roblox accounts linked.";
-    return discordReply(`**Your linked Roblox accounts**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\nUse **/link username** to add an account and **/unlink username** to remove one.`, true);
-  } catch (error) {
-    return discordReply(`Couldn't load your linked accounts: ${error.message}`, true);
-  }
-}
-
-async function handleAltPermissionCommand(interaction, env, enable) {
-  if (!isDiscordAdministrator(interaction)) return discordReply("Only server administrators can use this command.", true);
-  const targetId = String(interaction.data?.options?.find(option => option.name === "user")?.value || "");
-  const actorId = String(interaction.member?.user?.id || interaction.user?.id || "");
-  if (!targetId) return discordReply("Select a Discord user.", true);
-
-  try {
-    if (enable) {
-      await env.DB.prepare(`
-        INSERT INTO discord_alt_permissions (discord_id, granted_by, granted_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(discord_id) DO UPDATE SET
-          granted_by = excluded.granted_by, granted_at = excluded.granted_at
-      `).bind(targetId, actorId, Math.floor(Date.now() / 1000)).run();
-      return discordReply(`Alt linking enabled for <@${targetId}>. They can now link multiple Roblox accounts.`);
-    }
-
-    await env.DB.prepare(`DELETE FROM discord_alt_permissions WHERE discord_id = ?`).bind(targetId).run();
-    return discordReply(`Alt linking disabled for <@${targetId}>. Their already-linked accounts remain linked; they just cannot add more.`);
-  } catch (error) {
-    return discordReply(`Couldn't update alt permissions: ${error.message}`, true);
   }
 }
 
@@ -592,65 +950,100 @@ async function registerDiscordCommands(request, env) {
     return json({ ok: false, error: "Missing Discord bot token or application ID." }, 500);
   }
 
+  const commands = [
+    {
+      name: "setup",
+      description: "Configure the hatch notification channel for this server",
+      default_member_permissions: "8",
+      options: [{
+        type: 7,
+        name: "channel",
+        description: "Channel where hatch notifications should be sent",
+        required: true,
+        channel_types: [0, 5]
+      }]
+    },
+    {
+      name: "link",
+      description: "Subscribe a Roblox account in this server",
+      options: [{
+        type: 3,
+        name: "username",
+        description: "Roblox username to subscribe",
+        required: true
+      }]
+    },
+    {
+      name: "unlink",
+      description: "Unsubscribe a Roblox account from this server",
+      options: [{
+        type: 3,
+        name: "username",
+        description: "Roblox username to unsubscribe",
+        required: true
+      }]
+    },
+    {
+      name: "my-accounts",
+      description: "Show your Roblox subscriptions in this server"
+    },
+    {
+      name: "allow-alts",
+      description: "Allow a Discord user to subscribe multiple Roblox accounts in this server",
+      default_member_permissions: "8",
+      options: [{
+        type: 6,
+        name: "user",
+        description: "Discord user who can subscribe multiple accounts",
+        required: true
+      }]
+    },
+    {
+      name: "disallow-alts",
+      description: "Disable multiple Roblox accounts for a Discord user in this server",
+      default_member_permissions: "8",
+      options: [{
+        type: 6,
+        name: "user",
+        description: "Discord user to restrict to one account",
+        required: true
+      }]
+    },
+    {
+      name: "hatches",
+      description: "Show the 3 most recent hatches of a Roblox player or Discord user",
+      options: [
+        {
+          type: 3,
+          name: "name",
+          description: "Roblox username",
+          required: false
+        },
+        {
+          type: 6,
+          name: "user",
+          description: "Discord user with subscriptions in this server",
+          required: false
+        }
+      ]
+    },
+    {
+      name: "test-hatch",
+      description: "Send a sample hatch notification (administrators only)",
+      default_member_permissions: "8"
+    }
+  ];
+
   try {
     const response = await fetch(
       `https://discord.com/api/v10/applications/${env.DISCORD_APPLICATION_ID}/commands`,
       {
         method: "PUT",
         headers: {
-          "Authorization": `Bot ${env.DISCORD_BOT_TOKEN}`,
+          Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify([
-          {
-            name: "link",
-            description: "Link a Roblox account to your Discord account",
-            options: [{ type: 3, name: "username", description: "Roblox username to link", required: true }]
-          },
-          {
-            name: "unlink",
-            description: "Unlink one Roblox account",
-            options: [{ type: 3, name: "username", description: "Roblox username to unlink", required: true }]
-          },
-          { name: "my-accounts", description: "Show your linked Roblox accounts" },
-          {
-            name: "allow-alts",
-            description: "Allow a Discord user to link multiple Roblox accounts",
-            default_member_permissions: "8",
-            options: [{ type: 6, name: "user", description: "Discord user who can link alts", required: true }]
-          },
-          {
-            name: "disallow-alts",
-            description: "Disable multiple Roblox accounts for a Discord user",
-            default_member_permissions: "8",
-            options: [{ type: 6, name: "user", description: "Discord user to restrict to one account", required: true }]
-          },
-            
-{
-  name: "hatches",
-  description: "Show the 3 most recent hatches of a Roblox player or Discord user",
-  options: [
-    {
-      type: 3,
-      name: "name",
-      description: "Roblox username",
-      required: false
-    },
-    {
-      type: 6,
-      name: "user",
-      description: "Discord user with linked Roblox accounts",
-      required: false
-    }
-  ]
-},
-
-          {
-            name: "test-hatch",
-            description: "Send a sample hatch notification (administrators only)",
-            default_member_permissions: "8"
-          }
-        ])
+        body: JSON.stringify(commands)
       }
     );
 
@@ -666,7 +1059,7 @@ async function registerDiscordCommands(request, env) {
 
     return json({
       ok: true,
-      message: "Discord /link, /unlink, /my-accounts, /allow-alts, /disallow-alts, /hatches and /test-hatch commands registered.",
+      message: "Discord multi-server commands registered.",
       commands: result
     });
   } catch (error) {
@@ -680,12 +1073,15 @@ async function getValues() {
     valuesUrl.searchParams.set("r", "values");
 
     const response = await fetch(valuesUrl, {
-      headers: { "Accept": "application/json" }
+      headers: { Accept: "application/json" }
     });
 
-    if (!response.ok) throw new Error(`Pets Universe values API returned HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error(`Pets Universe values API returned HTTP ${response.status}`);
+    }
 
     const result = await response.json();
+
     if (!result.ok || !Array.isArray(result.items)) {
       throw new Error("Unexpected Pets Universe values response.");
     }
@@ -705,12 +1101,14 @@ async function getValues() {
 
 async function getPetImage(url) {
   const assetId = url.searchParams.get("assetId");
+
   if (!assetId || !/^\d+$/.test(assetId)) {
     return json({ ok: false, error: "Invalid asset ID." }, 400);
   }
 
   try {
     const thumbnailUrl = new URL("https://thumbnails.roblox.com/v1/assets");
+
     thumbnailUrl.searchParams.set("assetIds", assetId);
     thumbnailUrl.searchParams.set("returnPolicy", "PlaceHolder");
     thumbnailUrl.searchParams.set("size", "150x150");
@@ -718,6 +1116,7 @@ async function getPetImage(url) {
     thumbnailUrl.searchParams.set("isCircular", "false");
 
     const thumbnailResponse = await fetch(thumbnailUrl);
+
     if (!thumbnailResponse.ok) {
       throw new Error(`Roblox thumbnail API returned HTTP ${thumbnailResponse.status}`);
     }
@@ -741,18 +1140,21 @@ async function getPetImage(url) {
 
 async function getAvatarImage(url) {
   const userId = url.searchParams.get("userId");
+
   if (!userId || !/^\d+$/.test(userId)) {
     return json({ ok: false, error: "Invalid Roblox user ID." }, 400);
   }
 
   try {
     const thumbnailUrl = new URL("https://thumbnails.roblox.com/v1/users/avatar");
+
     thumbnailUrl.searchParams.set("userIds", userId);
     thumbnailUrl.searchParams.set("size", "150x150");
     thumbnailUrl.searchParams.set("format", "Png");
     thumbnailUrl.searchParams.set("isCircular", "false");
 
     const thumbnailResponse = await fetch(thumbnailUrl);
+
     if (!thumbnailResponse.ok) {
       throw new Error(`Roblox thumbnail API returned HTTP ${thumbnailResponse.status}`);
     }
@@ -777,12 +1179,18 @@ async function getAvatarImage(url) {
 async function fetchRobloxImage(imageUrl) {
   const parsedUrl = new URL(imageUrl);
 
-  if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== "tr.rbxcdn.com") {
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.hostname !== "tr.rbxcdn.com"
+  ) {
     throw new Error("Unexpected Roblox image host.");
   }
 
   const imageResponse = await fetch(parsedUrl);
-  if (!imageResponse.ok) throw new Error(`Roblox image returned HTTP ${imageResponse.status}`);
+
+  if (!imageResponse.ok) {
+    throw new Error(`Roblox image returned HTTP ${imageResponse.status}`);
+  }
 
   return new Response(imageResponse.body, {
     status: 200,
@@ -794,14 +1202,16 @@ async function fetchRobloxImage(imageUrl) {
   });
 }
 
-function parseHatch(h) {
+function parseHatch(hatch) {
   let raw = {};
+
   try {
-    raw = typeof h.raw_json === "string"
-      ? JSON.parse(h.raw_json || "{}")
-      : (h.raw_json || {});
+    raw = typeof hatch.raw_json === "string"
+      ? JSON.parse(hatch.raw_json || "{}")
+      : (hatch.raw_json || {});
   } catch {}
-  return { ...h, raw };
+
+  return { ...hatch, raw };
 }
 
 async function fetchValueItems() {
@@ -810,12 +1220,15 @@ async function fetchValueItems() {
     valuesUrl.searchParams.set("r", "values");
 
     const response = await fetch(valuesUrl, {
-      headers: { "Accept": "application/json" }
+      headers: { Accept: "application/json" }
     });
 
-    if (!response.ok) throw new Error(`Values API returned HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error(`Values API returned HTTP ${response.status}`);
+    }
 
     const result = await response.json();
+
     if (!result.ok || !Array.isArray(result.items)) {
       throw new Error("Unexpected values API response.");
     }
@@ -829,7 +1242,9 @@ async function fetchValueItems() {
 
 function findPetValue(items, hatch) {
   const raw = hatch.raw || {};
-  const exactName = String(raw.pretty || hatch.pretty || hatch.pet || "").trim();
+  const exactName = String(
+    raw.pretty || hatch.pretty || hatch.pet || ""
+  ).trim();
 
   if (!exactName) return null;
 
@@ -843,14 +1258,17 @@ function formatMultiplier(value) {
   const number = Number(value);
 
   if (!Number.isFinite(number)) return null;
+
   return `${Math.ceil(number).toLocaleString("en-US")}x`;
 }
 
 function formatChance(value) {
   const chance = Number(value);
+
   if (!Number.isFinite(chance) || chance <= 0) return null;
 
   const denominator = 1 / chance;
+
   if (denominator >= 1) {
     return `1 in ${Math.round(denominator).toLocaleString("en-US")}`;
   }
@@ -862,6 +1280,7 @@ function formatChance(value) {
 
 function formatValue(value) {
   const number = Number(value);
+
   if (!Number.isFinite(number)) return null;
 
   return Math.ceil(number).toLocaleString("en-US");
@@ -872,7 +1291,12 @@ function getHatchMutations(raw, hatch) {
 
   if (raw.aura === true) mutations.push("Aura");
 
-  if (raw.dust !== null && raw.dust !== undefined && raw.dust !== false && raw.dust !== "") {
+  if (
+    raw.dust !== null &&
+    raw.dust !== undefined &&
+    raw.dust !== false &&
+    raw.dust !== ""
+  ) {
     mutations.push(`Dust: ${String(raw.dust)}`);
   }
 
@@ -886,48 +1310,94 @@ function getHatchMutations(raw, hatch) {
   return mutations.length ? mutations.join(", ") : null;
 }
 
-async function sendHatchNotification(env, hatch, discordId, valueItems) {
+async function sendHatchNotification(
+  env,
+  hatch,
+  discordId,
+  valueItems,
+  channelId
+) {
   if (!env.DISCORD_BOT_TOKEN) {
     throw new Error("DISCORD_BOT_TOKEN is not configured.");
   }
 
+  if (!channelId) {
+    throw new Error("Notification channel is not configured.");
+  }
+
   const raw = hatch.raw || {};
   const valueItem = findPetValue(valueItems, hatch);
-
   const fields = [];
 
   if (hatch.rarity) {
-    fields.push({ name: "Rarity", value: String(hatch.rarity), inline: true });
+    fields.push({
+      name: "Rarity",
+      value: String(hatch.rarity),
+      inline: true
+    });
   }
 
   if (hatch.serial !== null && hatch.serial !== undefined) {
-    fields.push({ name: "Serial", value: `#${hatch.serial}`, inline: true });
+    fields.push({
+      name: "Serial",
+      value: `#${hatch.serial}`,
+      inline: true
+    });
   }
 
   if (hatch.source) {
-    fields.push({ name: "Egg", value: String(hatch.source), inline: true });
+    fields.push({
+      name: "Egg",
+      value: String(hatch.source),
+      inline: true
+    });
   }
 
   const luck = formatMultiplier(raw.luck);
   if (luck) fields.push({ name: "Luck", value: luck, inline: true });
 
   const secretLuck = formatMultiplier(raw.sluck);
-  if (secretLuck) fields.push({ name: "Secret Luck", value: secretLuck, inline: true });
+  if (secretLuck) {
+    fields.push({
+      name: "Secret Luck",
+      value: secretLuck,
+      inline: true
+    });
+  }
 
   const chance = formatChance(raw.chance ?? hatch.chance);
-  if (chance) fields.push({ name: "Hatch Chance", value: chance, inline: true });
+  if (chance) {
+    fields.push({
+      name: "Hatch Chance",
+      value: chance,
+      inline: true
+    });
+  }
 
   if (valueItem) {
     const rap = formatValue(valueItem.rap);
-    if (rap) fields.push({ name: "Trading Value (RAP)", value: rap, inline: true });
+
+    if (rap) {
+      fields.push({
+        name: "Trading Value (RAP)",
+        value: rap,
+        inline: true
+      });
+    }
   }
 
   const mutations = getHatchMutations(raw, hatch);
+
   if (mutations) {
-    fields.push({ name: "Variant / Mutation", value: mutations, inline: false });
+    fields.push({
+      name: "Variant / Mutation",
+      value: mutations,
+      inline: false
+    });
   }
 
   const eggsOpened = Number(raw.opened);
+
   if (Number.isFinite(eggsOpened) && eggsOpened > 0) {
     fields.push({
       name: raw.opened_label || "Eggs Opened",
@@ -937,6 +1407,7 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
   }
 
   const assetId = raw.icon;
+
   const imageUrl = assetId && /^\d+$/.test(String(assetId))
     ? `${PUBLIC_BASE_URL}/api/pet-image?assetId=${encodeURIComponent(assetId)}`
     : null;
@@ -956,15 +1427,17 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
   if (imageUrl) embed.image = { url: imageUrl };
 
   const response = await fetch(
-    `https://discord.com/api/v10/channels/${DISCORD_CHANNEL_ID}/messages`,
+    `https://discord.com/api/v10/channels/${channelId}/messages`,
     {
       method: "POST",
       headers: {
-        "Authorization": `Bot ${env.DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        content: discordId ? `<@${discordId}>` : `New hatch by ${playerName}!`,
+        content: discordId
+          ? `<@${discordId}>`
+          : `New hatch by ${playerName}!`,
         embeds: [embed],
         allowed_mentions: discordId
           ? { parse: [], users: [discordId] }
@@ -975,27 +1448,26 @@ async function sendHatchNotification(env, hatch, discordId, valueItems) {
 
   if (!response.ok) {
     const details = await response.text();
-    throw new Error(`Discord notification failed (${response.status}): ${details.slice(0, 500)}`);
+
+    throw new Error(
+      `Discord notification failed (${response.status}): ${details.slice(0, 500)}`
+    );
   }
 
   return true;
 }
-
-const QUEUE_MIN_REQUESTS_PER_MINUTE = 1;
-const QUEUE_MAX_REQUESTS_PER_MINUTE = 60;
-const QUEUE_START_REQUESTS_PER_MINUTE = 5;
-const QUEUE_RATE_INCREASE = 5;
-const ROSTER_REFRESH_SECONDS = 300;
-const LOCK_SECONDS = 180;
-const MAX_NOTIFICATIONS_PER_CYCLE = 5;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 async function getState(env, key, fallback = null) {
-  const row = await env.DB.prepare("SELECT value FROM hatch_tracker_state WHERE key = ?").bind(key).first();
+  const row = await env.DB.prepare(
+    "SELECT value FROM hatch_tracker_state WHERE key = ?"
+  ).bind(key).first();
+
   if (!row) return fallback;
+
   try {
     return JSON.parse(row.value);
   } catch {
@@ -1010,7 +1482,11 @@ async function setState(env, key, value) {
     ON CONFLICT(key) DO UPDATE SET
       value = excluded.value,
       updated_at = excluded.updated_at
-  `).bind(key, JSON.stringify(value), Math.floor(Date.now() / 1000)).run();
+  `).bind(
+    key,
+    JSON.stringify(value),
+    Math.floor(Date.now() / 1000)
+  ).run();
 }
 
 async function acquireQueueLock(env) {
@@ -1044,6 +1520,7 @@ async function refreshQueueRoster(env) {
   }
 
   const data = await response.json();
+
   if (!data.ok || !Array.isArray(data.clan?.members)) {
     throw new Error("Unexpected clan API response");
   }
@@ -1059,6 +1536,7 @@ async function refreshQueueRoster(env) {
     if (member.u == null || !member.n) continue;
 
     const userId = String(member.u);
+
     accounts.set(userId, {
       userId,
       username: String(member.n),
@@ -1071,6 +1549,7 @@ async function refreshQueueRoster(env) {
 
   for (const link of links) {
     const userId = String(link.user_id || "");
+
     if (!userId) continue;
 
     const current = accounts.get(userId);
@@ -1126,13 +1605,18 @@ async function refreshQueueRoster(env) {
         ON CONFLICT(user_id) DO UPDATE SET
           username = excluded.username,
           display_name = excluded.display_name
-      `).bind(account.userId, account.username, account.displayName).run();
+      `).bind(
+        account.userId,
+        account.username,
+        account.displayName
+      ).run();
     }
   }
 
-  await env.DB.prepare(
-    "DELETE FROM hatch_account_queue WHERE is_clan_member = 0 AND discord_id IS NULL"
-  ).run();
+  await env.DB.prepare(`
+    DELETE FROM hatch_account_queue
+    WHERE is_clan_member = 0 AND discord_id IS NULL
+  `).run();
 
   const roster = {
     at: now,
@@ -1143,26 +1627,73 @@ async function refreshQueueRoster(env) {
   };
 
   await setState(env, "roster_refresh", roster);
+
   return roster;
 }
 
 function getRetryAfterSeconds(response) {
   const header = response.headers.get("Retry-After");
+
   if (!header) return 60;
 
   const seconds = Number(header);
+
   if (Number.isFinite(seconds) && seconds >= 0) {
     return Math.max(1, Math.ceil(seconds));
   }
 
   const date = Date.parse(header);
+
   return Number.isFinite(date)
     ? Math.max(1, Math.ceil((date - Date.now()) / 1000))
     : 60;
 }
 
+async function queueHatchDeliveries(env, hatchId, userId, payload, now) {
+  const subscriptions = await env.DB.prepare(`
+    SELECT guild_id, discord_id, linked_at
+    FROM hatch_guild_subscriptions
+    WHERE user_id = ?
+  `).bind(userId).all();
+
+  let queued = 0;
+
+  for (const subscription of subscriptions.results || []) {
+    if (Number(payload.hatched_at) <= Number(subscription.linked_at || 0)) {
+      continue;
+    }
+
+    const settings = await getGuildSettings(
+      env,
+      String(subscription.guild_id)
+    );
+
+    if (!settings) continue;
+
+    const result = await env.DB.prepare(`
+      INSERT OR IGNORE INTO hatch_notification_deliveries (
+        hatch_id, guild_id, discord_id, payload_json,
+        status, attempts, next_attempt_at, created_at
+      )
+      VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+    `).bind(
+      hatchId,
+      String(subscription.guild_id),
+      String(subscription.discord_id),
+      JSON.stringify(payload),
+      now,
+      now
+    ).run();
+
+    if (result.meta?.changes) queued++;
+  }
+
+  return queued;
+}
+
 async function scanQueuedAccount(env, account) {
   const hatchUrl = new URL(API_BASE);
+
   hatchUrl.searchParams.set("r", "hatches");
   hatchUrl.searchParams.set("limit", "60");
   hatchUrl.searchParams.set("kind", "pets");
@@ -1177,9 +1708,12 @@ async function scanQueuedAccount(env, account) {
     throw error;
   }
 
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
 
   const data = await response.json();
+
   if (!data.ok || !Array.isArray(data.list)) {
     throw new Error("Unexpected hatch API response");
   }
@@ -1188,9 +1722,6 @@ async function scanQueuedAccount(env, account) {
   let notificationsQueued = 0;
   let ignoredMismatched = 0;
   let ignoredUnidentified = 0;
-
-  const discordId = account.discord_id ? String(account.discord_id) : null;
-  const linkedAt = Number(account.linked_at) || 0;
 
   for (const hatch of data.list) {
     if (!hatch.id || !Number.isFinite(Number(hatch.at))) continue;
@@ -1222,8 +1753,6 @@ async function scanQueuedAccount(env, account) {
       raw: hatch
     };
 
-    // Save the hatch first. Only a genuinely new database row may trigger
-    // a notification, so previously saved hatches cannot be re-notified.
     const insert = await env.DB.prepare(`
       INSERT OR IGNORE INTO hatches (
         id, user_id, username, display_name, pet, pretty, rarity, serial,
@@ -1244,33 +1773,17 @@ async function scanQueuedAccount(env, account) {
       JSON.stringify(hatch)
     ).run();
 
-    if (!(insert.meta?.changes || 0)) {
-      continue;
-    }
+    if (!(insert.meta?.changes || 0)) continue;
 
     saved++;
 
-    // Do not notify for hatches from before this Discord account was linked.
-    if (!discordId || Number(hatch.at) <= linkedAt) {
-      continue;
-    }
-
-    const queued = await env.DB.prepare(`
-      INSERT OR IGNORE INTO hatch_notification_outbox (
-        hatch_id, discord_id, payload_json, status, attempts,
-        next_attempt_at, created_at
-      ) VALUES (?, ?, ?, 'pending', 0, ?, ?)
-    `).bind(
+    notificationsQueued += await queueHatchDeliveries(
+      env,
       String(hatch.id),
-      discordId,
-      JSON.stringify(payload),
-      now,
+      String(account.user_id),
+      payload,
       now
-    ).run();
-
-    if (queued.meta?.changes || 0) {
-      notificationsQueued++;
-    }
+    );
   }
 
   return {
@@ -1279,74 +1792,6 @@ async function scanQueuedAccount(env, account) {
     ignoredMismatched,
     ignoredUnidentified
   };
-}
-
-async function dispatchNotificationOutbox(env) {
-  const now = Math.floor(Date.now() / 1000);
-
-  const result = await env.DB.prepare(`
-    SELECT hatch_id, discord_id, payload_json, attempts
-    FROM hatch_notification_outbox
-    WHERE status = 'pending' AND next_attempt_at <= ?
-    ORDER BY created_at ASC
-    LIMIT ?
-  `).bind(now, MAX_NOTIFICATIONS_PER_CYCLE).all();
-
-  const rows = result.results || [];
-  if (!rows.length) return { sent: 0, errors: [] };
-
-  const valueItems = await fetchValueItems();
-  let sent = 0;
-  const errors = [];
-
-  for (const row of rows) {
-    try {
-      const hatch = JSON.parse(row.payload_json);
-
-      await sendHatchNotification(
-        env,
-        hatch,
-        String(row.discord_id),
-        valueItems
-      );
-
-      await env.DB.prepare(`
-        UPDATE hatch_notification_outbox
-        SET status = 'sent', sent_at = ?, last_error = NULL
-        WHERE hatch_id = ? AND status = 'pending'
-      `).bind(
-        Math.floor(Date.now() / 1000),
-        String(row.hatch_id)
-      ).run();
-
-      sent++;
-    } catch (error) {
-      const attempts = Number(row.attempts || 0) + 1;
-      const delay = Math.min(1800, 30 * (2 ** Math.min(attempts - 1, 6)));
-      const message = String(error.message || "Unknown notification error").slice(0, 1000);
-
-      await env.DB.prepare(`
-        UPDATE hatch_notification_outbox
-        SET attempts = ?, next_attempt_at = ?, last_error = ?
-        WHERE hatch_id = ? AND status = 'pending'
-      `).bind(
-        attempts,
-        Math.floor(Date.now() / 1000) + delay,
-        message,
-        String(row.hatch_id)
-      ).run();
-
-      errors.push({
-        hatchId: String(row.hatch_id),
-        attempts,
-        error: message
-      });
-
-      console.error("Hatch notification retry scheduled:", message);
-    }
-  }
-
-  return { sent, errors };
 }
 
 async function runQueueCycle(env, source = "scheduled") {
@@ -1385,7 +1830,10 @@ async function runQueueCycle(env, source = "scheduled") {
 
     if (!adaptive) {
       adaptive = {
-        requestsPerMinute: Math.min(QUEUE_START_REQUESTS_PER_MINUTE, desiredBudget),
+        requestsPerMinute: Math.min(
+          QUEUE_START_REQUESTS_PER_MINUTE,
+          desiredBudget
+        ),
         cooldownUntil: 0,
         total429: 0,
         last429At: 0
@@ -1394,15 +1842,20 @@ async function runQueueCycle(env, source = "scheduled") {
 
     adaptive.requestsPerMinute = Math.max(
       1,
-      Math.min(desiredBudget, Number(adaptive.requestsPerMinute || 1))
+      Math.min(
+        desiredBudget,
+        Number(adaptive.requestsPerMinute || 1)
+      )
     );
 
     if (Number(adaptive.cooldownUntil || 0) > now) {
       await setState(env, "adaptive_rate", adaptive);
 
-      const pending = await env.DB.prepare(
-        "SELECT COUNT(*) AS count FROM hatch_notification_outbox WHERE status = 'pending'"
-      ).first();
+      const pending = await env.DB.prepare(`
+        SELECT COUNT(*) AS count
+        FROM hatch_notification_deliveries
+        WHERE status = 'pending'
+      `).first();
 
       return {
         status: "cooldown",
@@ -1473,23 +1926,30 @@ async function runQueueCycle(env, source = "scheduled") {
       } catch (error) {
         const failedAt = Math.floor(Date.now() / 1000);
 
-        const previous = await env.DB.prepare(
-          "SELECT failures FROM hatch_account_queue WHERE user_id = ?"
-        ).bind(String(account.user_id)).first();
+        const previous = await env.DB.prepare(`
+          SELECT failures
+          FROM hatch_account_queue
+          WHERE user_id = ?
+        `).bind(String(account.user_id)).first();
 
         const failures = Number(previous?.failures || 0) + 1;
 
         if (error.rateLimited) {
           const cooldown = Math.max(60, Number(error.retryAfter || 60));
 
-          adaptive.requestsPerMinute = Math.max(1, Math.floor(budget / 2));
+          adaptive.requestsPerMinute = Math.max(
+            1,
+            Math.floor(budget / 2)
+          );
+
           adaptive.total429 = Number(adaptive.total429 || 0) + 1;
           adaptive.last429At = failedAt;
           adaptive.cooldownUntil = failedAt + cooldown;
 
           await env.DB.prepare(`
             UPDATE hatch_account_queue
-            SET next_check_at = ?, failures = ?, last_error = 'HTTP 429', updated_at = ?
+            SET next_check_at = ?, failures = ?, last_error = 'HTTP 429',
+                updated_at = ?
             WHERE user_id = ?
           `).bind(
             adaptive.cooldownUntil,
@@ -1537,7 +1997,10 @@ async function runQueueCycle(env, source = "scheduled") {
     if (!rateLimited && checked > 0) {
       adaptive.requestsPerMinute = Math.min(
         desiredBudget,
-        Number(adaptive.requestsPerMinute || QUEUE_START_REQUESTS_PER_MINUTE) + QUEUE_RATE_INCREASE
+        Number(
+          adaptive.requestsPerMinute ||
+          QUEUE_START_REQUESTS_PER_MINUTE
+        ) + QUEUE_RATE_INCREASE
       );
 
       adaptive.cooldownUntil = 0;
@@ -1551,9 +2014,11 @@ async function runQueueCycle(env, source = "scheduled") {
       FROM hatch_account_queue
     `).bind(Math.floor(Date.now() / 1000)).first();
 
-    const pending = await env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM hatch_notification_outbox WHERE status = 'pending'"
-    ).first();
+    const pending = await env.DB.prepare(`
+      SELECT COUNT(*) AS count
+      FROM hatch_notification_deliveries
+      WHERE status = 'pending'
+    `).first();
 
     return {
       status: rateLimited ? "rate_limited" : "running",
@@ -1588,7 +2053,9 @@ function json(data, status = 200, maxAge = 0) {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": maxAge ? `public, max-age=${maxAge}` : "no-store"
+      "cache-control": maxAge
+        ? `public, max-age=${maxAge}`
+        : "no-store"
     }
   });
 }
