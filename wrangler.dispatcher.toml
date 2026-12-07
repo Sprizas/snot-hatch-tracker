@@ -1,0 +1,22 @@
+
+name = "snot-hatch-dispatcher"
+main = "src/dispatcher.js"
+compatibility_date = "2026-12-03"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+head_sampling_rate = 1
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "snot-hatch-tracker"
+database_id = "9213a88e-f044-4d7c-bed0-2ac39091d66d"
