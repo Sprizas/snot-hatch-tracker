@@ -1,3 +1,4 @@
+
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const DISCORD_CHANNEL_ID = "1578048177167273987";
@@ -1544,8 +1545,6 @@ async function runQueueCycle(env, source = "scheduled") {
 
     await setState(env, "adaptive_rate", adaptive);
 
-    const notifications = await dispatchNotificationOutbox(env);
-
     const stats = await env.DB.prepare(`
       SELECT COUNT(*) AS total,
         SUM(CASE WHEN next_check_at <= ? THEN 1 ELSE 0 END) AS due
@@ -1569,9 +1568,7 @@ async function runQueueCycle(env, source = "scheduled") {
       requestIntervalMs: intervalMs,
       newHatchesSaved: saved,
       notificationsQueued,
-      notificationsSent: notifications.sent,
       pendingNotifications: Number(pending?.count || 0),
-      notificationErrors: notifications.errors,
       ignoredMismatchedHatches: ignoredMismatched,
       ignoredUnidentifiedHatches: ignoredUnidentified,
       failedAccounts,
