@@ -1,5 +1,5 @@
 
-const API_BASE = "https://petsuniverse.org/api/public.php";
+onst API_BASE = "https://petsuniverse.org/api/public.php";
 const PUBLIC_BASE_URL = "https://snot-hatch-tracker.sprizas15.workers.dev";
 
 const MAX_NOTIFICATIONS_PER_CYCLE = 5;
