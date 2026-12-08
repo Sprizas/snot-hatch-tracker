@@ -1174,7 +1174,7 @@ async function handleHatchesCommand(interaction, env) {
           hatched_at, raw_json, username
         FROM hatches
         WHERE user_id = ?
-        ORDER BY hatched_at DESC
+        ORDER BY hatches.hatched_at DESC
         LIMIT 3
       `).bind(account.user_id).all();
 
@@ -1284,7 +1284,8 @@ async function handleRarestPullCommand(interaction, env) {
         h.raw_json,
         h.username,
         h.chance,
-        h.user_id
+        h.user_id,
+        l.username AS linked_username
       FROM hatches h
       INNER JOIN discord_links l
         ON l.user_id = h.user_id
@@ -1322,7 +1323,7 @@ async function handleRarestPullCommand(interaction, env) {
         ? `<t:${timestamp}:R>`
         : "Unknown";
 
-      const player = hatch.username || "Unknown";
+      const player = hatch.linked_username || hatch.username || "Unknown";
       const rarity = hatch.rarity || "Unknown";
       const serial = hatch.serial == null
         ? "Unknown"
@@ -1352,7 +1353,6 @@ async function handleRarestPullCommand(interaction, env) {
     return json({
       type: 4,
       data: {
-        flags: 64,
         embeds: [{
           title: "Your Rarest Pulls",
           description:
