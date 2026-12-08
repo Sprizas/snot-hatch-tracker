@@ -1,4 +1,3 @@
-
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const SNOT_GUILD_ID = "1562813113085071500";
@@ -256,6 +255,8 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (command === "disallow-alts") return handleAltPermissionCommand(interaction, env, false);
   if (command === "test-hatch") return handleTestHatchCommand(interaction, env, ctx);
   if (command === "hatches") return handleHatchesCommand(interaction, env);
+  if (command === "toggle-ping") return handleTogglePingCommand(interaction, env);
+  if (command === "rarest-pull") return handleRarestPullCommand(interaction, env);
 
   return discordReply("Unknown command.");
 }
@@ -290,6 +291,69 @@ async function getGuildSettings(env, guildId) {
     WHERE guild_id = ?
     LIMIT 1
   `).bind(guildId).first();
+}
+
+function getPingPreferenceKey(guildId, discordId) {
+  return `toggle_ping:${guildId}:${discordId}`;
+}
+
+async function getPingPreference(env, guildId, discordId) {
+  if (!guildId || !discordId) return true;
+
+  return Boolean(
+    await getState(
+      env,
+      getPingPreferenceKey(guildId, discordId),
+      true
+    )
+  );
+}
+
+async function handleTogglePingCommand(interaction, env) {
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
+
+  if (!guildId || !discordId) {
+    return discordReply(
+      "This command must be used inside a Discord server.",
+      true
+    );
+  }
+
+  try {
+    const currentPreference = await getPingPreference(
+      env,
+      guildId,
+      discordId
+    );
+
+    const nextPreference = !currentPreference;
+
+    await setState(
+      env,
+      getPingPreferenceKey(guildId, discordId),
+      nextPreference
+    );
+
+    if (nextPreference) {
+      return discordReply(
+        "Hatch notifications will now **ping you** in this server.",
+        true
+      );
+    }
+
+    return discordReply(
+      "Hatch notifications will still be sent in this server, but **you will no longer be pinged**. Your subscriptions remain active.",
+      true
+    );
+  } catch (error) {
+    console.error("Toggle ping command failed:", error.message);
+
+    return discordReply(
+      `Couldn't update your ping preference: ${error.message}`,
+      true
+    );
+  }
 }
 
 async function handleSetupCommand(interaction, env) {
@@ -426,15 +490,28 @@ async function handleTestHatchCommand(interaction, env, ctx) {
         testHatch,
         linked ? discordId : null,
         valueItems,
-        String(settings.channel_id)
+        String(settings.channel_id),
+        guildId
       );
+
+      const pingEnabled = linked
+        ? await getPingPreference(env, guildId, discordId)
+        : false;
+
+      let confirmation;
+
+      if (!linked) {
+        confirmation = "Test hatch sent successfully! No ping was included because you haven't linked an account in this server.";
+      } else if (pingEnabled) {
+        confirmation = "Test hatch sent successfully! Your Discord account was pinged.";
+      } else {
+        confirmation = "Test hatch sent successfully! Your ping preference is OFF in this server.";
+      }
 
       await editOriginalInteractionResponse(
         interaction,
         env,
-        linked
-          ? "Test hatch sent successfully! Your Discord account was pinged."
-          : "Test hatch sent successfully! No ping was included because you haven't linked an account in this server."
+        confirmation
       );
     } catch (error) {
       console.error("Test hatch failed:", error.message);
@@ -1155,6 +1232,149 @@ async function handleHatchesCommand(interaction, env) {
   }
 }
 
+async function handleRarestPullCommand(interaction, env) {
+  const guildId = getGuildId(interaction);
+  const discordId = getDiscordUserId(interaction);
+
+  if (!guildId || !discordId) {
+    return discordReply(
+      "This command must be used inside a Discord server.",
+      true
+    );
+  }
+
+  const amountOption = interaction.data?.options?.find(
+    option => option.name === "amount"
+  );
+
+  const amount = Number(amountOption?.value);
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 20) {
+    return discordReply(
+      "Choose an amount between 1 and 20.",
+      true
+    );
+  }
+
+  try {
+    const linked = await env.DB.prepare(`
+      SELECT user_id, username
+      FROM discord_links
+      WHERE discord_id = ?
+      ORDER BY linked_at ASC
+    `).bind(discordId).all();
+
+    const accounts = linked.results || [];
+
+    if (!accounts.length) {
+      return discordReply(
+        "You don't have any Roblox accounts linked to the hatch tracker. Use **/link** in a configured server first.",
+        true
+      );
+    }
+
+    const result = await env.DB.prepare(`
+      SELECT
+        h.pet,
+        h.pretty,
+        h.source,
+        h.rarity,
+        h.serial,
+        h.hatched_at,
+        h.raw_json,
+        h.username,
+        h.chance,
+        h.user_id
+      FROM hatches h
+      INNER JOIN discord_links l
+        ON l.user_id = h.user_id
+      WHERE l.discord_id = ?
+        AND h.chance IS NOT NULL
+        AND CAST(h.chance AS REAL) > 0
+      ORDER BY
+        CAST(h.chance AS REAL) ASC,
+        h.hatched_at DESC
+      LIMIT ?
+    `).bind(discordId, amount).all();
+
+    const hatches = result.results || [];
+
+    if (!hatches.length) {
+      return discordReply(
+        "I couldn't find any recorded hatches with a valid hatch probability for your linked Roblox accounts.",
+        true
+      );
+    }
+
+    const fields = hatches.map((hatch, index) => {
+      const pet = hatch.pretty || hatch.pet || "Unknown pet";
+      const egg = hatch.source || "Unknown egg";
+      const chance = formatChance(hatch.chance) || "Unknown";
+
+      let raw = {};
+
+      try {
+        raw = JSON.parse(hatch.raw_json || "{}");
+      } catch {}
+
+      const timestamp = Number(hatch.hatched_at);
+      const time = timestamp
+        ? `<t:${timestamp}:R>`
+        : "Unknown";
+
+      const player = hatch.username || "Unknown";
+      const rarity = hatch.rarity || "Unknown";
+      const serial = hatch.serial == null
+        ? "Unknown"
+        : `#${hatch.serial}`;
+
+      const mutations = getHatchMutations(raw, hatch);
+
+      let value =
+        `**Player:** ${player}\n` +
+        `**Egg:** ${egg}\n` +
+        `**Chance:** ${chance}\n` +
+        `**Rarity:** ${rarity}\n` +
+        `**Serial:** ${serial}\n` +
+        `**Hatched:** ${time}`;
+
+      if (mutations) {
+        value += `\n**Variant / Mutation:** ${mutations}`;
+      }
+
+      return {
+        name: `#${index + 1} — ${pet}`,
+        value,
+        inline: false
+      };
+    });
+
+    return json({
+      type: 4,
+      data: {
+        flags: 64,
+        embeds: [{
+          title: "Your Rarest Pulls",
+          description:
+            `Showing ${hatches.length} of your rarest recorded hatches, ranked by lowest hatch probability across your linked Roblox accounts.`,
+          color: 0xF1C40F,
+          fields,
+          footer: {
+            text: "SNOT Hatch Tracker"
+          }
+        }]
+      }
+    });
+  } catch (error) {
+    console.error("Rarest pull command failed:", error.message);
+
+    return discordReply(
+      `Couldn't retrieve your rarest pulls: ${error.message}`,
+      true
+    );
+  }
+}
+
 function discordReply(content, ephemeral = false) {
   return json({
     type: 4,
@@ -1255,6 +1475,22 @@ async function registerDiscordCommands(request, env) {
       name: "test-hatch",
       description: "Send a sample hatch notification (administrators only)",
       default_member_permissions: "8"
+    },
+    {
+      name: "toggle-ping",
+      description: "Toggle whether hatch notifications ping you in this server"
+    },
+    {
+      name: "rarest-pull",
+      description: "Show your rarest recorded hatch pulls",
+      options: [{
+        type: 4,
+        name: "amount",
+        description: "Number of rarest pulls to show (1–20)",
+        required: true,
+        min_value: 1,
+        max_value: 20
+      }]
     }
   ];
 
@@ -1283,7 +1519,7 @@ async function registerDiscordCommands(request, env) {
 
     return json({
       ok: true,
-      message: "Discord multi-server commands registered.",
+      message: "Discord commands registered.",
       commands: result
     });
   } catch (error) {
@@ -1539,7 +1775,8 @@ async function sendHatchNotification(
   hatch,
   discordId,
   valueItems,
-  channelId
+  channelId,
+  guildId
 ) {
   if (!env.DISCORD_BOT_TOKEN) {
     throw new Error("DISCORD_BOT_TOKEN is not configured.");
@@ -1548,6 +1785,12 @@ async function sendHatchNotification(
   if (!channelId) {
     throw new Error("Notification channel is not configured.");
   }
+
+  const pingEnabled = discordId && guildId
+    ? await getPingPreference(env, guildId, discordId)
+    : false;
+
+  const shouldPing = Boolean(discordId) && Boolean(pingEnabled);
 
   const raw = hatch.raw || {};
   const valueItem = findPetValue(valueItems, hatch);
@@ -1637,7 +1880,7 @@ async function sendHatchNotification(
     : null;
 
   const playerName = hatch.display_name || hatch.username || "Unknown player";
-  const mention = discordId ? `<@${discordId}>` : `**${playerName}**`;
+  const mention = shouldPing ? `<@${discordId}>` : `**${playerName}**`;
 
   const embed = {
     title: `New Hatch: ${hatch.pretty || hatch.pet || "Unknown Pet"}`,
@@ -1659,11 +1902,11 @@ async function sendHatchNotification(
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        content: discordId
+        content: shouldPing
           ? `<@${discordId}>`
           : `New hatch by ${playerName}!`,
         embeds: [embed],
-        allowed_mentions: discordId
+        allowed_mentions: shouldPing
           ? { parse: [], users: [discordId] }
           : { parse: [] }
       })
