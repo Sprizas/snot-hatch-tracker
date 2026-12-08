@@ -1,3 +1,4 @@
+
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const SNOT_GUILD_ID = "1562813113085071500";
@@ -1824,7 +1825,7 @@ function formatMultiplier(value) {
 }
 
 function formatChance(value) {
-  const chance = Number(value);
+  const chance = Number(value) / 100;
 
   if (!Number.isFinite(chance) || chance <= 0) return null;
 
