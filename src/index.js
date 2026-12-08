@@ -272,6 +272,8 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (command === "hatches") return handleHatchesCommand(interaction, env);
   if (command === "toggle-ping") return handleTogglePingCommand(interaction, env);
   if (command === "rarest-pull") return handleRarestPullCommand(interaction, env);
+  if (command === "hatch-leaderboard") return handleHatchLeaderboardCommand(interaction, env);
+  if (command === "hatch-stats") return handleHatchStatsCommand(interaction, env);
 
   return discordReply("Unknown command.");
 }
@@ -1313,6 +1315,82 @@ async function handleRarestPullAutocomplete(interaction, env) {
   }
 }
 
+const ROBUX_EXCLUSIVE_SOURCES = new Set([
+  "Pixel Egg",
+  "Untradeable Pixel Egg",
+  "Cursed Egg",
+  "Untradeable Cursed Egg",
+  "Party Egg 2",
+  "Gummy Egg",
+  "Party Egg",
+  "Galaxy Egg"
+]);
+
+// chance is stored as percentage-points (formatChance divides it by 100).
+// This is the ranking-only threshold for 1 in 140,000,000.
+const PLAYTIME_EXCLUSIVE_RANKING_CHANCE = 100 / 140000000;
+
+function isQualifyingRobuxExclusive(hatch) {
+  const chance = Number(hatch.chance);
+  return (
+    String(hatch.rarity || "").toLowerCase() === "exclusive" &&
+    ROBUX_EXCLUSIVE_SOURCES.has(String(hatch.source || "").trim()) &&
+    Number.isFinite(chance) &&
+    chance > 0 &&
+    chance < 0.4
+  );
+}
+
+function isPlaytimeGiftsExclusive(hatch) {
+  return (
+    String(hatch.rarity || "").toLowerCase() === "exclusive" &&
+    String(hatch.source || "").trim() === "Playtime Gifts"
+  );
+}
+
+function getRankingChance(hatch) {
+  const chance = Number(hatch.chance);
+  if (!Number.isFinite(chance) || chance <= 0) return Infinity;
+
+  // Playtime Gifts Exclusives rank as 1/140M for comparisons only.
+  // The actual stored/displayed chance is never changed.
+  if (isPlaytimeGiftsExclusive(hatch)) {
+    return PLAYTIME_EXCLUSIVE_RANKING_CHANCE;
+  }
+
+  return chance;
+}
+
+function compareHatchesByRarity(a, b) {
+  const aRobuxExclusive = isQualifyingRobuxExclusive(a);
+  const bRobuxExclusive = isQualifyingRobuxExclusive(b);
+
+  if (aRobuxExclusive !== bRobuxExclusive) {
+    return aRobuxExclusive ? -1 : 1;
+  }
+
+  const aChance = getRankingChance(a);
+  const bChance = getRankingChance(b);
+
+  if (aChance !== bChance) return aChance - bChance;
+
+  // At exactly 1/140M, Playtime Gifts Exclusives rank ahead of Secrets.
+  const aPlaytime = isPlaytimeGiftsExclusive(a);
+  const bPlaytime = isPlaytimeGiftsExclusive(b);
+  if (aPlaytime !== bPlaytime) return aPlaytime ? -1 : 1;
+
+  if (aPlaytime && bPlaytime) {
+    const actualDifference = Number(a.chance) - Number(b.chance);
+    if (actualDifference !== 0) return actualDifference;
+  }
+
+  return Number(b.hatched_at || 0) - Number(a.hatched_at || 0);
+}
+
+function sortHatchesByRarity(hatches) {
+  return [...hatches].sort(compareHatchesByRarity);
+}
+
 async function handleRarestPullCommand(interaction, env) {
   const options = interaction.data?.options || [];
 
@@ -1377,17 +1455,12 @@ async function handleRarestPullCommand(interaction, env) {
         AND h.user_id = ?
         AND h.chance IS NOT NULL
         AND CAST(h.chance AS REAL) > 0
-      ORDER BY
-        CAST(h.chance AS REAL) ASC,
-        h.hatched_at DESC
-      LIMIT ?
     `).bind(
       targetDiscordId,
-      String(linkedAccount.user_id),
-      amount
+      String(linkedAccount.user_id)
     ).all();
 
-    const hatches = result.results || [];
+    const hatches = sortHatchesByRarity(result.results || []).slice(0, amount);
 
     if (!hatches.length) {
       return discordReply(
@@ -1444,7 +1517,7 @@ async function handleRarestPullCommand(interaction, env) {
         embeds: [{
           title: `Rarest Pulls — ${linkedAccount.username}`,
           description:
-            `Showing ${hatches.length} of the rarest recorded hatches for **${linkedAccount.username}**, ranked by lowest hatch probability.`,
+            `Showing ${hatches.length} of the rarest recorded hatches for **${linkedAccount.username}**, using the tracker-wide rarity ranking rules.`,
           color: 0xF1C40F,
           fields,
           footer: {
@@ -1459,6 +1532,219 @@ async function handleRarestPullCommand(interaction, env) {
     return discordReply(
       `Couldn't retrieve rarest pulls: ${error.message}`
     );
+  }
+}
+
+async function handleHatchLeaderboardCommand(interaction, env) {
+  try {
+    const result = await env.DB.prepare(`
+      SELECT
+        user_id,
+        username,
+        display_name,
+        pet,
+        pretty,
+        source,
+        rarity,
+        serial,
+        chance,
+        hatched_at
+      FROM hatches
+      WHERE chance IS NOT NULL
+        AND CAST(chance AS REAL) > 0
+    `).all();
+
+    const hatches = result.results || [];
+    if (!hatches.length) {
+      return discordReply("There are no recorded hatches with valid base odds yet.");
+    }
+
+    // Keep each player's single best recorded hatch, using the same
+    // ranking function as /rarest-pull and /hatch-stats.
+    const bestByPlayer = new Map();
+
+    for (const hatch of hatches) {
+      const userId = String(hatch.user_id || "");
+      if (!userId) continue;
+
+      const currentBest = bestByPlayer.get(userId);
+      if (!currentBest || compareHatchesByRarity(hatch, currentBest) < 0) {
+        bestByPlayer.set(userId, hatch);
+      }
+    }
+
+    const rankedPlayers = [...bestByPlayer.values()]
+      .sort(compareHatchesByRarity)
+      .slice(0, 10);
+
+    if (!rankedPlayers.length) {
+      return discordReply("There are no players with valid recorded hatch odds yet.");
+    }
+
+    const fields = rankedPlayers.map((hatch, index) => {
+      const player = hatch.username || hatch.display_name || "Unknown player";
+      const pet = hatch.pretty || hatch.pet || "Unknown pet";
+      const chance = formatChance(hatch.chance) || "Unknown";
+      const time = Number(hatch.hatched_at)
+        ? `<t:${Number(hatch.hatched_at)}:R>`
+        : "Unknown";
+
+      return {
+        name: `#${index + 1} — ${player}`,
+        value:
+          `**Best hatch:** ${pet}\n` +
+          `**Egg:** ${hatch.source || "Unknown"}\n` +
+          `**Rarity:** ${hatch.rarity || "Unknown"}\n` +
+          `**Base odds:** ${chance}\n` +
+          `**Hatched:** ${time}`,
+        inline: false
+      };
+    });
+
+    return json({
+      type: 4,
+      data: {
+        embeds: [{
+          title: "Hatch Rarity Leaderboard",
+          description:
+            `Top ${rankedPlayers.length} players by their rarest recorded hatch. Ranking uses base odds and the tracker-wide special ranking rules.`,
+          color: 0xF1C40F,
+          fields,
+          footer: {
+            text: `SNOT Hatch Tracker • ${bestByPlayer.size} players ranked`
+          }
+        }]
+      }
+    });
+  } catch (error) {
+    console.error("Hatch leaderboard command failed:", error.message);
+    return discordReply(`Couldn't load the hatch leaderboard: ${error.message}`);
+  }
+}
+
+async function handleHatchStatsCommand(interaction, env) {
+  const username = String(
+    interaction.data?.options?.find(option => option.name === "username")?.value || ""
+  ).trim();
+
+  if (!username || username.length > 40) {
+    return discordReply("Enter a valid Roblox username.");
+  }
+
+  try {
+    const account = await resolveRobloxAccount(env, username);
+
+    if (!account) {
+      return discordReply(`Couldn't find the Roblox account **${username}**.`);
+    }
+
+    const [counts, allHatches, recentResult] = await Promise.all([
+      env.DB.prepare(`
+        SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN LOWER(rarity) = 'secret' THEN 1 ELSE 0 END) AS secrets
+        FROM hatches
+        WHERE user_id = ?
+      `).bind(account.user_id).first(),
+
+      env.DB.prepare(`
+        SELECT
+          user_id,
+          username,
+          display_name,
+          pet,
+          pretty,
+          source,
+          rarity,
+          serial,
+          chance,
+          hatched_at
+        FROM hatches
+        WHERE user_id = ?
+          AND chance IS NOT NULL
+          AND CAST(chance AS REAL) > 0
+      `).bind(account.user_id).all(),
+
+      env.DB.prepare(`
+        SELECT pet, pretty, source, rarity, chance, hatched_at
+        FROM hatches
+        WHERE user_id = ?
+        ORDER BY hatched_at DESC
+        LIMIT 5
+      `).bind(account.user_id).all()
+    ]);
+
+    const total = Number(counts?.total || 0);
+    const secrets = Number(counts?.secrets || 0);
+    const allValidHatches = allHatches.results || [];
+    const rarest = sortHatchesByRarity(allValidHatches)[0] || null;
+    const recent = recentResult.results || [];
+
+    if (total === 0) {
+      return discordReply(`No recorded hatches found for **${account.username}**.`);
+    }
+
+    const rarestPet = rarest
+      ? `${rarest.pretty || rarest.pet || "Unknown pet"} (${rarest.source || "Unknown egg"})`
+      : "No hatch with valid base odds recorded";
+
+    const bestOdds = rarest
+      ? (formatChance(rarest.chance) || "Unknown")
+      : "Unknown";
+
+    const recentText = recent.length
+      ? recent.map((hatch, index) => {
+          const pet = hatch.pretty || hatch.pet || "Unknown pet";
+          const source = hatch.source || "Unknown egg";
+          const time = Number(hatch.hatched_at)
+            ? `<t:${Number(hatch.hatched_at)}:R>`
+            : "Unknown time";
+          return `**${index + 1}. ${pet}** — ${source} · ${time}`;
+        }).join("\n")
+      : "No recent hatches.";
+
+    return json({
+      type: 4,
+      data: {
+        embeds: [{
+          title: `Hatch Stats — ${account.username}`,
+          color: 0xF1C40F,
+          fields: [
+            {
+              name: "Total Recorded Hatches",
+              value: total.toLocaleString("en-US"),
+              inline: true
+            },
+            {
+              name: "Secret Hatches",
+              value: secrets.toLocaleString("en-US"),
+              inline: true
+            },
+            {
+              name: "Rarest Recorded Hatch",
+              value: rarestPet,
+              inline: false
+            },
+            {
+              name: "Best Base Odds",
+              value: bestOdds,
+              inline: true
+            },
+            {
+              name: "Recent Hatches",
+              value: recentText.slice(0, 1024),
+              inline: false
+            }
+          ],
+          footer: {
+            text: "SNOT Hatch Tracker"
+          }
+        }]
+      }
+    });
+  } catch (error) {
+    console.error("Hatch stats command failed:", error.message);
+    return discordReply(`Couldn't load hatch stats: ${error.message}`);
   }
 }
 
@@ -1593,6 +1879,20 @@ async function registerDiscordCommands(request, env) {
           max_value: 20
         }
       ]
+    },
+    {
+      name: "hatch-leaderboard",
+      description: "Rank players by their rarest recorded hatch"
+    },
+    {
+      name: "hatch-stats",
+      description: "Show a Roblox player's recorded hatch statistics",
+      options: [{
+        type: 3,
+        name: "username",
+        description: "Roblox username to look up",
+        required: true
+      }]
     }
   ];
 
