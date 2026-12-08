@@ -12,6 +12,20 @@ const QUEUE_RATE_INCREASE = 5;
 const ROSTER_REFRESH_SECONDS = 300;
 const LOCK_SECONDS = 180;
 
+const ROBLOX_LOOKUP_INTERVAL_MS = 2000;
+const ROBLOX_LOOKUP_SUCCESS_CACHE_SECONDS = 6 * 60 * 60;
+const ROBLOX_LOOKUP_MISS_CACHE_SECONDS = 5 * 60;
+const ROBLOX_LOOKUP_DEFAULT_COOLDOWN_SECONDS = 60;
+
+class RobloxLookupError extends Error {
+  constructor(message, status = 503, retryAfterSeconds = null) {
+    super(message);
+    this.name = "RobloxLookupError";
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -77,7 +91,7 @@ export default {
       }
 
       try {
-        const account = await resolveRobloxAccount(username);
+        const account = await resolveRobloxAccount(env, username);
 
         if (!account) {
           return json({
@@ -125,7 +139,10 @@ export default {
           hatches: (result.results || []).map(parseHatch)
         });
       } catch (error) {
-        return json({ ok: false, error: error.message }, 500);
+        return json({
+          ok: false,
+          error: error.message
+        }, Number(error.status) || 500);
       }
     }
 
@@ -457,35 +474,242 @@ async function editOriginalInteractionResponse(interaction, env, content) {
   }
 }
 
-async function resolveRobloxAccount(username) {
-  const response = await fetch("https://users.roblox.com/v1/usernames/users", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      usernames: [username],
-      excludeBannedUsers: false
-    })
-  });
+/*
+ * Roblox username lookup protection.
+ *
+ * Cache keys are stored in hatch_tracker_state:
+ *   roblox_username_cache:<normalized username>
+ *
+ * Shared rate-limit state:
+ *   roblox_lookup_next_at
+ *   roblox_lookup_cooldown
+ *
+ * These keys do not interfere with the scanner's existing state.
+ */
 
-  if (!response.ok) {
-    throw new Error(`Roblox account lookup failed (HTTP ${response.status}).`);
+function formatRetryMessage(seconds) {
+  const rounded = Math.max(1, Math.ceil(Number(seconds) || 1));
+  return `Roblox is temporarily rate-limiting account lookups. Please try again in ${rounded} second${rounded === 1 ? "" : "s"}.`;
+}
+
+async function getRobloxLookupCache(env, normalizedUsername) {
+  const cached = await getState(
+    env,
+    `roblox_username_cache:${normalizedUsername}`,
+    null
+  );
+
+  if (!cached || !Number.isFinite(Number(cached.expiresAt))) {
+    return { found: false, account: null };
   }
 
-  const result = await response.json();
+  if (Number(cached.expiresAt) <= Math.floor(Date.now() / 1000)) {
+    return { found: false, account: null };
+  }
+
+  return {
+    found: true,
+    account: cached.account || null
+  };
+}
+
+async function setRobloxLookupCache(env, normalizedUsername, account) {
+  const now = Math.floor(Date.now() / 1000);
+  const ttl = account
+    ? ROBLOX_LOOKUP_SUCCESS_CACHE_SECONDS
+    : ROBLOX_LOOKUP_MISS_CACHE_SECONDS;
+
+  await setState(
+    env,
+    `roblox_username_cache:${normalizedUsername}`,
+    {
+      expiresAt: now + ttl,
+      account
+    }
+  );
+}
+
+async function getRobloxCooldownRemaining(env) {
+  const cooldownUntil = Number(
+    await getState(env, "roblox_lookup_cooldown", 0)
+  );
+
+  const now = Date.now();
+
+  if (!Number.isFinite(cooldownUntil) || cooldownUntil <= now) {
+    return 0;
+  }
+
+  return Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+}
+
+async function acquireRobloxLookupSlot(env) {
+  const now = Date.now();
+  const nextAt = now + ROBLOX_LOOKUP_INTERVAL_MS;
+
+  const result = await env.DB.prepare(`
+    INSERT INTO hatch_tracker_state (key, value, updated_at)
+    VALUES ('roblox_lookup_next_at', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at
+    WHERE CAST(hatch_tracker_state.value AS INTEGER) <= ?
+    RETURNING value
+  `).bind(
+    String(nextAt),
+    Math.floor(now / 1000),
+    now
+  ).first();
+
+  if (result) return;
+
+  const existing = await env.DB.prepare(`
+    SELECT value
+    FROM hatch_tracker_state
+    WHERE key = 'roblox_lookup_next_at'
+    LIMIT 1
+  `).first();
+
+  const retryMs = Math.max(
+    1,
+    Number(existing?.value || now + ROBLOX_LOOKUP_INTERVAL_MS) - now
+  );
+
+  const retrySeconds = Math.max(1, Math.ceil(retryMs / 1000));
+
+  throw new RobloxLookupError(
+    formatRetryMessage(retrySeconds),
+    429,
+    retrySeconds
+  );
+}
+
+async function setRobloxLookupCooldown(env, retryAfterSeconds) {
+  const now = Date.now();
+  const cooldownUntil = now + (
+    Math.max(
+      ROBLOX_LOOKUP_DEFAULT_COOLDOWN_SECONDS,
+      Number(retryAfterSeconds) || ROBLOX_LOOKUP_DEFAULT_COOLDOWN_SECONDS
+    ) * 1000
+  );
+
+  await env.DB.prepare(`
+    INSERT INTO hatch_tracker_state (key, value, updated_at)
+    VALUES ('roblox_lookup_cooldown', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value = CAST(
+        MAX(
+          CAST(hatch_tracker_state.value AS INTEGER),
+          CAST(excluded.value AS INTEGER)
+        ) AS TEXT
+      ),
+      updated_at = excluded.updated_at
+  `).bind(
+    String(cooldownUntil),
+    Math.floor(now / 1000)
+  ).run();
+}
+
+async function resolveRobloxAccount(env, username) {
+  const cleanUsername = String(username || "").trim();
+
+  if (!cleanUsername || cleanUsername.length > 40) {
+    throw new Error("Please enter a valid Roblox username.");
+  }
+
+  const normalizedUsername = cleanUsername.toLowerCase();
+
+  const cached = await getRobloxLookupCache(
+    env,
+    normalizedUsername
+  );
+
+  if (cached.found) {
+    return cached.account;
+  }
+
+  const cooldownRemaining = await getRobloxCooldownRemaining(env);
+
+  if (cooldownRemaining > 0) {
+    throw new RobloxLookupError(
+      formatRetryMessage(cooldownRemaining),
+      429,
+      cooldownRemaining
+    );
+  }
+
+  await acquireRobloxLookupSlot(env);
+
+  const response = await fetch(
+    "https://users.roblox.com/v1/usernames/users",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        usernames: [cleanUsername],
+        excludeBannedUsers: false
+      })
+    }
+  );
+
+  if (response.status === 429) {
+    const retryAfter = getRetryAfterSeconds(response);
+
+    await setRobloxLookupCooldown(env, retryAfter);
+
+    const effectiveRetry = Math.max(
+      ROBLOX_LOOKUP_DEFAULT_COOLDOWN_SECONDS,
+      retryAfter
+    );
+
+    throw new RobloxLookupError(
+      formatRetryMessage(effectiveRetry),
+      429,
+      effectiveRetry
+    );
+  }
+
+  if (!response.ok) {
+    throw new RobloxLookupError(
+      `Roblox account lookup failed (HTTP ${response.status}). Please try again later.`,
+      response.status >= 400 && response.status < 500 ? response.status : 502
+    );
+  }
+
+  let result;
+
+  try {
+    result = await response.json();
+  } catch {
+    throw new RobloxLookupError(
+      "Roblox returned an invalid account lookup response. Please try again later.",
+      502
+    );
+  }
+
   const account = result.data?.[0];
 
   if (
     !account ||
-    String(account.requestedUsername || "").toLowerCase() !== username.toLowerCase()
+    String(account.requestedUsername || "").toLowerCase() !== normalizedUsername
   ) {
+    await setRobloxLookupCache(env, normalizedUsername, null);
     return null;
   }
 
-  return {
+  const resolvedAccount = {
     user_id: String(account.id),
-    username: String(account.name || username),
-    display_name: String(account.displayName || account.name || username)
+    username: String(account.name || cleanUsername),
+    display_name: String(account.displayName || account.name || cleanUsername)
   };
+
+  await setRobloxLookupCache(
+    env,
+    normalizedUsername,
+    resolvedAccount
+  );
+
+  return resolvedAccount;
 }
 
 async function handleLinkCommand(interaction, env) {
@@ -547,7 +771,7 @@ async function handleLinkCommand(interaction, env) {
       );
     }
 
-    const account = await resolveRobloxAccount(username);
+    const account = await resolveRobloxAccount(env, username);
 
     if (!account) {
       return discordReply(
@@ -862,7 +1086,7 @@ async function handleHatchesCommand(interaction, env) {
         return discordReply("Please enter a valid Roblox username.");
       }
 
-      const account = await resolveRobloxAccount(username);
+      const account = await resolveRobloxAccount(env, username);
 
       if (!account) {
         return discordReply(`Couldn't find the Roblox account **${username}**.`);
