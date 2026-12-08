@@ -238,6 +238,20 @@ async function handleDiscordInteraction(request, env, ctx) {
 
   if (interaction.type === 1) return json({ type: 1 });
 
+  // Discord autocomplete interactions.
+  if (interaction.type === 4) {
+    const command = interaction.data?.name;
+
+    if (command === "rarest-pull") {
+      return handleRarestPullAutocomplete(interaction, env);
+    }
+
+    return json({
+      type: 8,
+      data: { choices: [] }
+    });
+  }
+
   if (interaction.type !== 2) {
     return json({
       type: 4,
@@ -560,8 +574,6 @@ async function editOriginalInteractionResponse(interaction, env, content) {
  * Shared rate-limit state:
  *   roblox_lookup_next_at
  *   roblox_lookup_cooldown
- *
- * These keys do not interfere with the scanner's existing state.
  */
 
 function formatRetryMessage(seconds) {
@@ -1232,44 +1244,115 @@ async function handleHatchesCommand(interaction, env) {
   }
 }
 
-async function handleRarestPullCommand(interaction, env) {
-  const guildId = getGuildId(interaction);
-  const discordId = getDiscordUserId(interaction);
+/*
+ * Rarest pull autocomplete.
+ *
+ * The user selects a Discord member first.
+ * The account autocomplete then lists that member's globally linked
+ * Roblox accounts from discord_links.
+ */
+async function handleRarestPullAutocomplete(interaction, env) {
+  try {
+    const options = interaction.data?.options || [];
 
-  if (!guildId || !discordId) {
-    return discordReply(
-      "This command must be used inside a Discord server.",
-      true
+    const focusedOption = options.find(option => option.focused);
+
+    if (!focusedOption || focusedOption.name !== "account") {
+      return json({
+        type: 8,
+        data: { choices: [] }
+      });
+    }
+
+    const targetDiscordId = String(
+      options.find(option => option.name === "user")?.value || ""
     );
-  }
 
-  const amountOption = interaction.data?.options?.find(
-    option => option.name === "amount"
+    if (!targetDiscordId) {
+      return json({
+        type: 8,
+        data: { choices: [] }
+      });
+    }
+
+    const search = String(focusedOption.value || "")
+      .trim()
+      .toLowerCase();
+
+    const result = await env.DB.prepare(`
+      SELECT username
+      FROM discord_links
+      WHERE discord_id = ?
+      ORDER BY username COLLATE NOCASE ASC
+    `).bind(targetDiscordId).all();
+
+    const accounts = result.results || [];
+
+    const choices = accounts
+      .filter(account =>
+        String(account.username || "").toLowerCase().includes(search)
+      )
+      .slice(0, 25)
+      .map(account => ({
+        name: String(account.username).slice(0, 100),
+        value: String(account.username).slice(0, 100)
+      }));
+
+    return json({
+      type: 8,
+      data: { choices }
+    });
+  } catch (error) {
+    console.error("Rarest pull autocomplete failed:", error.message);
+
+    return json({
+      type: 8,
+      data: { choices: [] }
+    });
+  }
+}
+
+async function handleRarestPullCommand(interaction, env) {
+  const options = interaction.data?.options || [];
+
+  const targetDiscordId = String(
+    options.find(option => option.name === "user")?.value || ""
   );
 
-  const amount = Number(amountOption?.value);
+  const selectedUsername = String(
+    options.find(option => option.name === "account")?.value || ""
+  ).trim();
+
+  const amount = Number(
+    options.find(option => option.name === "amount")?.value
+  );
+
+  if (!targetDiscordId) {
+    return discordReply("Select a Discord user.");
+  }
+
+  if (!selectedUsername) {
+    return discordReply("Select one of that user's linked Roblox accounts.");
+  }
 
   if (!Number.isInteger(amount) || amount < 1 || amount > 20) {
-    return discordReply(
-      "Choose an amount between 1 and 20.",
-      true
-    );
+    return discordReply("Choose an amount between 1 and 20.");
   }
 
   try {
-    const linked = await env.DB.prepare(`
+    // Verify that the selected Roblox account belongs to the selected
+    // Discord user. This prevents arbitrary account queries.
+    const linkedAccount = await env.DB.prepare(`
       SELECT user_id, username
       FROM discord_links
       WHERE discord_id = ?
-      ORDER BY linked_at ASC
-    `).bind(discordId).all();
+        AND username = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(targetDiscordId, selectedUsername).first();
 
-    const accounts = linked.results || [];
-
-    if (!accounts.length) {
+    if (!linkedAccount) {
       return discordReply(
-        "You don't have any Roblox accounts linked to the hatch tracker. Use **/link** in a configured server first.",
-        true
+        "That Roblox account is not linked to the selected Discord user."
       );
     }
 
@@ -1290,20 +1373,24 @@ async function handleRarestPullCommand(interaction, env) {
       INNER JOIN discord_links l
         ON l.user_id = h.user_id
       WHERE l.discord_id = ?
+        AND h.user_id = ?
         AND h.chance IS NOT NULL
         AND CAST(h.chance AS REAL) > 0
       ORDER BY
         CAST(h.chance AS REAL) ASC,
         h.hatched_at DESC
       LIMIT ?
-    `).bind(discordId, amount).all();
+    `).bind(
+      targetDiscordId,
+      String(linkedAccount.user_id),
+      amount
+    ).all();
 
     const hatches = result.results || [];
 
     if (!hatches.length) {
       return discordReply(
-        "I couldn't find any recorded hatches with a valid hatch probability for your linked Roblox accounts.",
-        true
+        `No recorded hatches with a valid hatch probability were found for **${linkedAccount.username}**.`
       );
     }
 
@@ -1320,7 +1407,7 @@ async function handleRarestPullCommand(interaction, env) {
 
       const timestamp = Number(hatch.hatched_at);
       const time = timestamp
-        ? `<t:${timestamp}:R>`
+        ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
         : "Unknown";
 
       const player = hatch.linked_username || hatch.username || "Unknown";
@@ -1354,9 +1441,9 @@ async function handleRarestPullCommand(interaction, env) {
       type: 4,
       data: {
         embeds: [{
-          title: "Your Rarest Pulls",
+          title: `Rarest Pulls — ${linkedAccount.username}`,
           description:
-            `Showing ${hatches.length} of your rarest recorded hatches, ranked by lowest hatch probability across your linked Roblox accounts.`,
+            `Showing ${hatches.length} of the rarest recorded hatches for **${linkedAccount.username}**, ranked by lowest hatch probability.`,
           color: 0xF1C40F,
           fields,
           footer: {
@@ -1369,8 +1456,7 @@ async function handleRarestPullCommand(interaction, env) {
     console.error("Rarest pull command failed:", error.message);
 
     return discordReply(
-      `Couldn't retrieve your rarest pulls: ${error.message}`,
-      true
+      `Couldn't retrieve rarest pulls: ${error.message}`
     );
   }
 }
@@ -1482,15 +1568,30 @@ async function registerDiscordCommands(request, env) {
     },
     {
       name: "rarest-pull",
-      description: "Show your rarest recorded hatch pulls",
-      options: [{
-        type: 4,
-        name: "amount",
-        description: "Number of rarest pulls to show (1–20)",
-        required: true,
-        min_value: 1,
-        max_value: 20
-      }]
+      description: "Show the rarest recorded pulls for a selected Roblox account",
+      options: [
+        {
+          type: 6,
+          name: "user",
+          description: "Discord user who owns the Roblox account",
+          required: true
+        },
+        {
+          type: 3,
+          name: "account",
+          description: "Roblox account linked to the selected Discord user",
+          required: true,
+          autocomplete: true
+        },
+        {
+          type: 4,
+          name: "amount",
+          description: "Number of rarest pulls to show (1–20)",
+          required: true,
+          min_value: 1,
+          max_value: 20
+        }
+      ]
     }
   ];
 
