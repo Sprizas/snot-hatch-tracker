@@ -243,7 +243,7 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (interaction.type === 4) {
     const command = interaction.data?.name;
 
-    if (command === "rarest-pull") {
+    if (command === "rarest-pull" || command === "hatch-stats") {
       return handleRarestPullAutocomplete(interaction, env);
     }
 
@@ -1623,19 +1623,36 @@ async function handleHatchLeaderboardCommand(interaction, env) {
 }
 
 async function handleHatchStatsCommand(interaction, env) {
-  const username = String(
-    interaction.data?.options?.find(option => option.name === "username")?.value || ""
+  const options = interaction.data?.options || [];
+  const targetDiscordId = String(
+    options.find(option => option.name === "user")?.value || ""
+  );
+  const selectedUsername = String(
+    options.find(option => option.name === "account")?.value || ""
   ).trim();
 
-  if (!username || username.length > 40) {
-    return discordReply("Enter a valid Roblox username.");
+  if (!targetDiscordId) {
+    return discordReply("Select a Discord user.");
+  }
+
+  if (!selectedUsername) {
+    return discordReply("Select one of that Discord user's linked Roblox accounts.");
   }
 
   try {
-    const account = await resolveRobloxAccount(env, username);
+    // Only allow stats for an account linked to the selected Discord user.
+    const account = await env.DB.prepare(`
+      SELECT user_id, username
+      FROM discord_links
+      WHERE discord_id = ?
+        AND username = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(targetDiscordId, selectedUsername).first();
 
     if (!account) {
-      return discordReply(`Couldn't find the Roblox account **${username}**.`);
+      return discordReply(
+        "That Roblox account is not linked to the selected Discord user."
+      );
     }
 
     const [counts, allHatches, recentResult] = await Promise.all([
@@ -1886,13 +1903,22 @@ async function registerDiscordCommands(request, env) {
     },
     {
       name: "hatch-stats",
-      description: "Show a Roblox player's recorded hatch statistics",
-      options: [{
-        type: 3,
-        name: "username",
-        description: "Roblox username to look up",
-        required: true
-      }]
+      description: "Show hatch statistics for a Roblox account linked to a Discord user",
+      options: [
+        {
+          type: 6,
+          name: "user",
+          description: "Discord user who owns the Roblox account",
+          required: true
+        },
+        {
+          type: 3,
+          name: "account",
+          description: "Roblox account linked to the selected Discord user",
+          required: true,
+          autocomplete: true
+        }
+      ]
     }
   ];
 
