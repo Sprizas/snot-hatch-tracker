@@ -86,6 +86,38 @@ async function releaseLock(env, owner) {
   `).bind(owner).run();
 }
 
+async function getPingPreference(env, guildId, discordId) {
+  if (!guildId || !discordId) {
+    return false;
+  }
+
+  const key = `toggle_ping:${guildId}:${discordId}`;
+
+  const row = await env.DB.prepare(`
+    SELECT value
+    FROM hatch_tracker_state
+    WHERE key = ?
+    LIMIT 1
+  `).bind(key).first();
+
+  // Ping notifications are enabled by default in each server.
+  if (!row || row.value === null || row.value === undefined) {
+    return true;
+  }
+
+  try {
+    return Boolean(JSON.parse(row.value));
+  } catch {
+    console.error(
+      "Invalid ping preference stored for:",
+      guildId,
+      discordId
+    );
+
+    return true;
+  }
+}
+
 async function fetchValueItems() {
   try {
     const url = new URL(API_BASE);
@@ -182,7 +214,14 @@ function getMutations(raw, hatch) {
   return mutations.length ? mutations.join(", ") : null;
 }
 
-async function sendNotification(env, hatch, discordId, channelId, values) {
+async function sendNotification(
+  env,
+  hatch,
+  discordId,
+  guildId,
+  channelId,
+  values
+) {
   if (!env.DISCORD_BOT_TOKEN) {
     throw new Error("DISCORD_BOT_TOKEN is missing");
   }
@@ -288,7 +327,15 @@ async function sendNotification(env, hatch, discordId, channelId, values) {
     : null;
 
   const playerName = hatch.display_name || hatch.username || "Unknown";
-  const mention = discordId
+
+  // The preference is specific to this Discord user in this server.
+  const pingEnabled = discordId
+    ? await getPingPreference(env, guildId, discordId)
+    : false;
+
+  const shouldPing = Boolean(discordId) && Boolean(pingEnabled);
+
+  const mention = shouldPing
     ? `<@${discordId}>`
     : `**${playerName}**`;
 
@@ -320,11 +367,11 @@ async function sendNotification(env, hatch, discordId, channelId, values) {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        content: discordId
+        content: shouldPing
           ? `<@${discordId}>`
           : `New hatch by ${playerName}!`,
         embeds: [embed],
-        allowed_mentions: discordId
+        allowed_mentions: shouldPing
           ? {
               parse: [],
               users: [discordId]
@@ -387,6 +434,7 @@ async function dispatchNotifications(env) {
         env,
         hatch,
         String(row.discord_id),
+        String(row.guild_id),
         String(row.channel_id),
         values
       );
