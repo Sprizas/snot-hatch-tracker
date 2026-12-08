@@ -1,4 +1,3 @@
-
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const SNOT_GUILD_ID = "1562813113085071500";
@@ -16,6 +15,11 @@ const ROBLOX_LOOKUP_INTERVAL_MS = 2000;
 const ROBLOX_LOOKUP_SUCCESS_CACHE_SECONDS = 6 * 60 * 60;
 const ROBLOX_LOOKUP_MISS_CACHE_SECONDS = 5 * 60;
 const ROBLOX_LOOKUP_DEFAULT_COOLDOWN_SECONDS = 60;
+
+// /link with several comma-separated usernames.
+const LINK_MAX_ACCOUNTS_PER_COMMAND = 10;
+const LINK_TIME_BUDGET_MS = 24000;
+const LINK_SLOT_RETRY_ATTEMPTS = 4;
 
 class RobloxLookupError extends Error {
   constructor(message, status = 503, retryAfterSeconds = null) {
@@ -263,7 +267,7 @@ async function handleDiscordInteraction(request, env, ctx) {
   const command = interaction.data?.name;
 
   if (command === "setup") return handleSetupCommand(interaction, env);
-  if (command === "link") return handleLinkCommand(interaction, env);
+  if (command === "link") return handleLinkCommand(interaction, env, ctx);
   if (command === "unlink") return handleUnlinkCommand(interaction, env);
   if (command === "my-accounts") return handleMyAccountsCommand(interaction, env);
   if (command === "allow-alts") return handleAltPermissionCommand(interaction, env, true);
@@ -804,10 +808,322 @@ async function resolveRobloxAccount(env, username) {
   return resolvedAccount;
 }
 
-async function handleLinkCommand(interaction, env) {
-  const username = String(
-    interaction.data?.options?.find(option => option.name === "username")?.value || ""
-  ).trim();
+/*
+ * /link — one or more comma-separated Roblox usernames.
+ *
+ * The interaction is deferred (type 5) and the work runs in
+ * ctx.waitUntil, so a long list can't exceed Discord's 3 second window.
+ * Every username gets its own result line; one failure never stops the rest.
+ */
+
+function parseLinkUsernames(input) {
+  const seen = new Set();
+  const names = [];
+  let duplicates = 0;
+
+  for (const part of String(input || "").split(",")) {
+    const name = part.trim();
+
+    if (!name) continue;
+
+    const key = name.toLowerCase();
+
+    if (seen.has(key)) {
+      duplicates++;
+      continue;
+    }
+
+    seen.add(key);
+    names.push(name);
+  }
+
+  return { names, duplicates };
+}
+
+// resolveRobloxAccount() throws a short 429 when another lookup used the
+// shared 2-second slot a moment ago. That is not a real Roblox rate limit
+// (those carry a cooldown of 60+ seconds), so wait and retry a few times.
+async function resolveRobloxAccountForLink(env, username, deadline) {
+  const slotWaitCeiling = Math.ceil(ROBLOX_LOOKUP_INTERVAL_MS / 1000) + 1;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await resolveRobloxAccount(env, username);
+    } catch (error) {
+      const waitSeconds = Number(error.retryAfterSeconds);
+
+      const isSlotContention =
+        error instanceof RobloxLookupError &&
+        error.status === 429 &&
+        Number.isFinite(waitSeconds) &&
+        waitSeconds > 0 &&
+        waitSeconds <= slotWaitCeiling &&
+        attempt < LINK_SLOT_RETRY_ATTEMPTS &&
+        Date.now() + waitSeconds * 1000 < deadline;
+
+      if (!isSlotContention) throw error;
+
+      await sleep(waitSeconds * 1000 + 250);
+    }
+  }
+}
+
+async function linkOneAccount(env, state, name) {
+  if (!/^[A-Za-z0-9_]{1,40}$/.test(name)) {
+    return {
+      status: "failed",
+      label: `\`${name.replace(/`/g, "'").slice(0, 40)}\``,
+      message: "Not a valid Roblox username (letters, numbers and underscores only)."
+    };
+  }
+
+  const lowerName = name.toLowerCase();
+
+  if (state.knownNames.has(lowerName)) {
+    return {
+      status: "skipped",
+      message: "Already subscribed in this server."
+    };
+  }
+
+  if (!state.canLinkMultiple && state.count > 0) {
+    return {
+      status: "failed",
+      message: "Only one Roblox account is allowed in this server. Ask a server administrator to enable alt linking for you."
+    };
+  }
+
+  if (Date.now() > state.deadline) {
+    return {
+      status: "failed",
+      message: "Not processed before the time limit. Run **/link** again with this username."
+    };
+  }
+
+  const account = await resolveRobloxAccountForLink(
+    env,
+    name,
+    state.deadline
+  );
+
+  if (!account) {
+    return {
+      status: "failed",
+      message: "No exact Roblox username match found. Check the spelling."
+    };
+  }
+
+  if (state.knownUserIds.has(account.user_id)) {
+    state.knownNames.add(lowerName);
+
+    return {
+      status: "skipped",
+      message: `Already subscribed in this server (as **${account.username}**).`
+    };
+  }
+
+  const claimed = await env.DB.prepare(`
+    SELECT discord_id
+    FROM discord_links
+    WHERE user_id = ?
+    LIMIT 1
+  `).bind(account.user_id).first();
+
+  if (claimed && String(claimed.discord_id) !== state.discordId) {
+    return {
+      status: "failed",
+      message: `The Roblox account **${account.username}** is already owned by another Discord account.`
+    };
+  }
+
+  // Re-check the one-account limit right before writing, so two commands
+  // sent at the same moment can't both slip past it.
+  if (!state.canLinkMultiple) {
+    const current = await env.DB.prepare(`
+      SELECT COUNT(*) AS count
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ?
+    `).bind(state.guildId, state.discordId).first();
+
+    if (Number(current?.count || 0) > 0) {
+      return {
+        status: "failed",
+        message: "Only one Roblox account is allowed in this server. Ask a server administrator to enable alt linking for you."
+      };
+    }
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+
+  if (!claimed) {
+    await env.DB.prepare(`
+      INSERT INTO discord_links (
+        discord_id, user_id, username, linked_at
+      )
+      VALUES (?, ?, ?, ?)
+    `).bind(state.discordId, account.user_id, account.username, now).run();
+  }
+
+  await env.DB.prepare(`
+    INSERT INTO hatch_guild_subscriptions (
+      guild_id, discord_id, user_id, username, linked_at
+    )
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id) DO NOTHING
+  `).bind(
+    state.guildId,
+    state.discordId,
+    account.user_id,
+    account.username,
+    now
+  ).run();
+
+  const subscription = await env.DB.prepare(`
+    SELECT discord_id
+    FROM hatch_guild_subscriptions
+    WHERE guild_id = ? AND user_id = ?
+    LIMIT 1
+  `).bind(state.guildId, account.user_id).first();
+
+  if (!subscription || String(subscription.discord_id) !== state.discordId) {
+    return {
+      status: "failed",
+      message: "That Roblox account is already subscribed by another Discord user in this server."
+    };
+  }
+
+  state.count++;
+  state.knownUserIds.add(account.user_id);
+  state.knownNames.add(lowerName);
+  state.knownNames.add(String(account.username).toLowerCase());
+
+  return {
+    status: "linked",
+    label: `**${account.username}**`,
+    message: "Subscribed."
+  };
+}
+
+async function processLinkRequest(env, guildId, discordId, requestedNames, duplicates) {
+  const settings = await getGuildSettings(env, guildId);
+
+  if (!settings) {
+    return "This server hasn't been configured yet. Ask an administrator to run **/setup** first.";
+  }
+
+  const [existingLinks, permission] = await Promise.all([
+    env.DB.prepare(`
+      SELECT user_id, username
+      FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ?
+      ORDER BY linked_at ASC
+    `).bind(guildId, discordId).all(),
+
+    env.DB.prepare(`
+      SELECT discord_id
+      FROM discord_guild_alt_permissions
+      WHERE guild_id = ? AND discord_id = ?
+    `).bind(guildId, discordId).first()
+  ]);
+
+  const linked = existingLinks.results || [];
+
+  const state = {
+    guildId,
+    discordId,
+    canLinkMultiple: Boolean(permission),
+    count: linked.length,
+    knownUserIds: new Set(linked.map(account => String(account.user_id))),
+    knownNames: new Set(
+      linked.map(account => String(account.username).toLowerCase())
+    ),
+    deadline: Date.now() + LINK_TIME_BUDGET_MS
+  };
+
+  const toProcess = requestedNames.slice(0, LINK_MAX_ACCOUNTS_PER_COMMAND);
+  const overflow = requestedNames.slice(LINK_MAX_ACCOUNTS_PER_COMMAND);
+
+  const lines = [];
+  let succeeded = 0;
+
+  for (const name of toProcess) {
+    let outcome;
+
+    try {
+      outcome = await linkOneAccount(env, state, name);
+    } catch (error) {
+      console.error("Link failed for one account:", error.message);
+
+      outcome = {
+        status: "failed",
+        message: error instanceof RobloxLookupError
+          ? error.message
+          : `Something went wrong (${String(error.message || "unknown error").slice(0, 150)}).`
+      };
+    }
+
+    const label = outcome.label || `**${name}**`;
+
+    if (outcome.status === "linked") {
+      succeeded++;
+      lines.push(`✅ ${label} — ${outcome.message}`);
+    } else if (outcome.status === "skipped") {
+      lines.push(`⏭️ ${label} — ${outcome.message}`);
+    } else {
+      lines.push(`❌ ${label} — ${outcome.message}`);
+    }
+  }
+
+  for (const name of overflow) {
+    const label = /^[A-Za-z0-9_]{1,40}$/.test(name)
+      ? `**${name}**`
+      : `\`${name.replace(/`/g, "'").slice(0, 40)}\``;
+
+    lines.push(
+      `❌ ${label} — Not processed: at most ${LINK_MAX_ACCOUNTS_PER_COMMAND} usernames per command.`
+    );
+  }
+
+  const totalRequested = requestedNames.length;
+
+  const countRow = await env.DB.prepare(`
+    SELECT COUNT(*) AS count
+    FROM hatch_guild_subscriptions
+    WHERE guild_id = ? AND discord_id = ?
+  `).bind(guildId, discordId).first();
+
+  let content =
+    `**Link results** — ${succeeded} of ${totalRequested} newly subscribed in this server\n\n` +
+    lines.join("\n");
+
+  if (duplicates > 0) {
+    content += `\n\n${duplicates} duplicate entr${duplicates === 1 ? "y was" : "ies were"} ignored.`;
+  }
+
+  content += `\n\nYour accounts subscribed here: ${Number(countRow?.count || 0)}.`;
+
+  if (succeeded > 0) {
+    content += "\nYou'll receive notifications in this server for new hatches after linking.";
+  }
+
+  if (content.length > 1900) {
+    content = `${content.slice(0, 1897)}...`;
+  }
+
+  return content;
+}
+
+async function handleLinkCommand(interaction, env, ctx) {
+  const options = interaction.data?.options || [];
+
+  // "accounts" is the current option name. "username" is still read so
+  // /link keeps working until Discord has refreshed the command definition.
+  const rawInput = String(
+    (
+      options.find(option => option.name === "accounts") ||
+      options.find(option => option.name === "username")
+    )?.value || ""
+  );
 
   const guildId = getGuildId(interaction);
   const discordId = getDiscordUserId(interaction);
@@ -816,129 +1132,45 @@ async function handleLinkCommand(interaction, env) {
     return discordReply("You must use this command inside a Discord server.", true);
   }
 
-  if (!username || username.length > 40) {
-    return discordReply("Please enter a valid Roblox username.", true);
-  }
-
-  try {
-    const settings = await getGuildSettings(env, guildId);
-
-    if (!settings) {
-      return discordReply(
-        "This server hasn't been configured yet. Ask an administrator to run **/setup** first.",
-        true
-      );
-    }
-
-    const [existingLinks, permission] = await Promise.all([
-      env.DB.prepare(`
-        SELECT user_id, username
-        FROM hatch_guild_subscriptions
-        WHERE guild_id = ? AND discord_id = ?
-        ORDER BY linked_at ASC
-      `).bind(guildId, discordId).all(),
-
-      env.DB.prepare(`
-        SELECT discord_id
-        FROM discord_guild_alt_permissions
-        WHERE guild_id = ? AND discord_id = ?
-      `).bind(guildId, discordId).first()
-    ]);
-
-    const linked = existingLinks.results || [];
-
-    if (linked.some(account =>
-      String(account.username).toLowerCase() === username.toLowerCase()
-    )) {
-      return discordReply(
-        `**${username}** is already subscribed in this server.`,
-        true
-      );
-    }
-
-    if (linked.length > 0 && !permission) {
-      return discordReply(
-        "You're only allowed to link one Roblox account in this server. Ask a server administrator to enable alt linking for you.",
-        true
-      );
-    }
-
-    const account = await resolveRobloxAccount(env, username);
-
-    if (!account) {
-      return discordReply(
-        `I couldn't find an exact Roblox username match for **${username}**. Check the spelling and try again.`,
-        true
-      );
-    }
-
-    const claimed = await env.DB.prepare(`
-      SELECT discord_id
-      FROM discord_links
-      WHERE user_id = ?
-      LIMIT 1
-    `).bind(account.user_id).first();
-
-    if (claimed && String(claimed.discord_id) !== discordId) {
-      return discordReply(
-        `The Roblox account **${account.username}** is already owned by another Discord account.`,
-        true
-      );
-    }
-
-    const now = Math.floor(Date.now() / 1000);
-
-    if (!claimed) {
-      await env.DB.prepare(`
-        INSERT INTO discord_links (
-          discord_id, user_id, username, linked_at
-        )
-        VALUES (?, ?, ?, ?)
-      `).bind(discordId, account.user_id, account.username, now).run();
-    }
-
-    await env.DB.prepare(`
-      INSERT INTO hatch_guild_subscriptions (
-        guild_id, discord_id, user_id, username, linked_at
-      )
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(guild_id, user_id) DO NOTHING
-    `).bind(
-      guildId,
-      discordId,
-      account.user_id,
-      account.username,
-      now
-    ).run();
-
-    const subscription = await env.DB.prepare(`
-      SELECT discord_id
-      FROM hatch_guild_subscriptions
-      WHERE guild_id = ? AND user_id = ?
-      LIMIT 1
-    `).bind(guildId, account.user_id).first();
-
-    if (!subscription || String(subscription.discord_id) !== discordId) {
-      return discordReply(
-        "That Roblox account is already subscribed by another Discord user in this server.",
-        true
-      );
-    }
-
-    const count = await env.DB.prepare(`
-      SELECT COUNT(*) AS count
-      FROM hatch_guild_subscriptions
-      WHERE guild_id = ? AND discord_id = ?
-    `).bind(guildId, discordId).first();
-
+  if (rawInput.length > 1000) {
     return discordReply(
-      `Successfully subscribed **${account.username}** in this server!\nYour accounts subscribed here: ${Number(count?.count || 0)}.\n\nYou'll receive notifications in this server for new hatches after linking.`,
+      `That list is too long. Enter up to ${LINK_MAX_ACCOUNTS_PER_COMMAND} usernames separated by commas.`,
       true
     );
-  } catch (error) {
-    console.error("Link command failed:", error.message);
-    return discordReply(`Something went wrong while linking your account: ${error.message}`, true);
   }
+
+  const { names, duplicates } = parseLinkUsernames(rawInput);
+
+  if (!names.length) {
+    return discordReply(
+      "Please enter at least one Roblox username. Separate multiple usernames with commas.",
+      true
+    );
+  }
+
+  ctx.waitUntil((async () => {
+    let content;
+
+    try {
+      content = await processLinkRequest(
+        env,
+        guildId,
+        discordId,
+        names,
+        duplicates
+      );
+    } catch (error) {
+      console.error("Link command failed:", error.message);
+      content = `Something went wrong while linking your accounts: ${error.message}`;
+    }
+
+    await editOriginalInteractionResponse(interaction, env, content);
+  })());
+
+  return json({
+    type: 5,
+    data: { flags: 64 }
+  });
 }
 
 async function handleUnlinkCommand(interaction, env) {
@@ -1046,7 +1278,7 @@ async function handleMyAccountsCommand(interaction, env) {
       : "No Roblox accounts subscribed in this server.";
 
     return discordReply(
-      `**Your Roblox subscriptions in this server**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\n\nUse **/link username** to subscribe and **/unlink username** to unsubscribe. Subscriptions in other servers are unaffected.`,
+      `**Your Roblox subscriptions in this server**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\n\nUse **/link accounts** to subscribe (separate several usernames with commas) and **/unlink username** to unsubscribe. Subscriptions in other servers are unaffected.`,
       true
     );
   } catch (error) {
@@ -1435,6 +1667,8 @@ async function handleRarestPullCommand(interaction, env) {
       );
     }
 
+    // No LIMIT on purpose: every stored hatch is ranked, and `amount`
+    // only controls how many results are displayed below.
     const result = await env.DB.prepare(`
       SELECT
         h.pet,
@@ -1537,6 +1771,7 @@ async function handleRarestPullCommand(interaction, env) {
 
 async function handleHatchLeaderboardCommand(interaction, env) {
   try {
+    // No LIMIT on purpose: every stored hatch is considered.
     const result = await env.DB.prepare(`
       SELECT
         user_id,
@@ -1655,6 +1890,8 @@ async function handleHatchStatsCommand(interaction, env) {
       );
     }
 
+    // Counts and the rarest hatch use every stored record (no LIMIT).
+    // Only the "Recent Hatches" list is intentionally capped at 5.
     const [counts, allHatches, recentResult] = await Promise.all([
       env.DB.prepare(`
         SELECT
@@ -1799,12 +2036,13 @@ async function registerDiscordCommands(request, env) {
     },
     {
       name: "link",
-      description: "Subscribe a Roblox account in this server",
+      description: "Subscribe one or more Roblox accounts in this server",
       options: [{
         type: 3,
-        name: "username",
-        description: "Roblox username to subscribe",
-        required: true
+        name: "accounts",
+        description: "Roblox username(s), comma-separated (e.g. Main, Alt1, Alt2)",
+        required: true,
+        max_length: 500
       }]
     },
     {
@@ -2586,6 +2824,13 @@ async function queueHatchDeliveries(env, hatchId, userId, payload, now) {
   return queued;
 }
 
+/*
+ * Automatic collector request.
+ *
+ * limit=60 is a Pets Universe API request parameter for this collector only.
+ * It is unrelated to the limits used by the Discord commands above.
+ * No offset/cursor parameter is sent because none is confirmed for this API.
+ */
 async function scanQueuedAccount(env, account) {
   const hatchUrl = new URL(API_BASE);
 
