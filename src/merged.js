@@ -1,4 +1,5 @@
 import hatchTracker from "./index.js";
+import { runHatchCollector } from "./hatch-collector.js";
 import { runCWCollector } from "./cw-collector.js";
 import { CW_COMMAND, handleCWCommand } from "./cw-settings.js";
 import { runCWReports } from "./cw-reports.js";
@@ -315,6 +316,24 @@ async function runCWCycle(env) {
   }
 }
 
+async function runHatchCycle(env, source = "scheduled") {
+  try {
+    await runHatchCollector(env, source);
+  } catch (error) {
+    console.error(`Hatch collector cycle failed: ${String(error?.message ?? error)}`);
+  }
+}
+
+// Keep the collectors in separate invocations. Until the second cron is
+// configured, reserve every fifth minute of the original cron for CW.
+function scheduledMinute(event) {
+  const value = Number(event.scheduledTime);
+  const ms = Number.isFinite(value) && value > 0
+    ? (value < 1e12 ? value * 1000 : value)
+    : Date.now();
+  return new Date(ms).getUTCMinutes();
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -333,11 +352,37 @@ export default {
       return routeDiscord(request, env, ctx);
     }
 
+    // Route manual synchronization through the optimized collector too.
+    if (url.pathname === "/sync" && request.method === "POST") {
+      if (!env.ADMIN_TOKEN || request.headers.get("Authorization") !== `Bearer ${env.ADMIN_TOKEN}`) {
+        return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+      }
+      ctx.waitUntil(runHatchCycle(env, "manual"));
+      return Response.json({
+        ok: true,
+        status: "started",
+        message: "A queue cycle has been started in the background."
+      });
+    }
+
     return hatchTracker.fetch(request, env, ctx);
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runCWCycle(env));
-    await hatchTracker.scheduled(event, env, ctx);
+    const separateCrons = String(env.SEPARATE_TRACKER_CRONS ?? "").toLowerCase() === "true";
+    if (event.cron === "*/5 * * * *") {
+      // Ignore the new trigger until both schedules are explicitly enabled.
+      if (separateCrons) ctx.waitUntil(runCWCycle(env));
+      return;
+    }
+    if (event.cron !== "* * * * *") {
+      console.warn(`Unrecognized tracker cron: ${String(event.cron)}`);
+      return;
+    }
+    if (!separateCrons && scheduledMinute(event) % 5 === 0) {
+      ctx.waitUntil(runCWCycle(env));
+      return;
+    }
+    ctx.waitUntil(runHatchCycle(env));
   }
 };
