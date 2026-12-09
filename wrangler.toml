@@ -1,4 +1,3 @@
-
 name = "snot-hatch-tracker"
 main = "src/merged.js"
 compatibility_date = "2026-12-03"
@@ -37,3 +36,8 @@ database_id = "9213a88e-f044-4d7c-bed0-2ac39091d66d"
 [assets]
 directory = "./public"
 binding = "ASSETS"
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf"]
+fallthrough = true
