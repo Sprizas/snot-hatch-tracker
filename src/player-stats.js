@@ -42,8 +42,9 @@ function errorMessage(reason, navigation = []) {
 }
 function navigation(owner, uid, page) {
   const id = (action, p) => `${PREFIX}${owner}:${uid}:${action}:${p}`;
-  return [row(PAGES.map(p => button(LABELS[p], id("page", p), p === page ? 1 : 2, p === page))),
-    row([button("Refresh", id("refresh", page), 2)])];
+  const pageButton = p => button(LABELS[p], id("page", p), p === page ? 1 : 2, p === page);
+  return [row(PAGES.slice(0, 3).map(pageButton)),
+    row([pageButton("more"), button("Refresh", id("refresh", page), 2)])];
 }
 function parseButton(interaction) {
   const parts = String(interaction.data?.custom_id || "").split(":");
