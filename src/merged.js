@@ -8,6 +8,11 @@ import {
   CW_STATS_COMMAND_NAMES,
   handleCWStatsCommand
 } from "./cw-commands.js";
+import {
+  PLAYER_STATS_COMMAND,
+  isPlayerStatsInteraction,
+  handlePlayerStatsInteraction
+} from "./player-stats.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 
@@ -153,7 +158,8 @@ const HATCH_COMMANDS = [
 const ALL_COMMANDS = [
   ...HATCH_COMMANDS,
   CW_COMMAND,
-  ...CW_STATS_COMMANDS
+  ...CW_STATS_COMMANDS,
+  PLAYER_STATS_COMMAND
 ];
 
 function hexToBytes(hex, expectedLength) {
@@ -254,7 +260,7 @@ async function registerAllCommands(request, env) {
 
     return Response.json({
       ok: true,
-      message: "Hatch Tracker and CW commands registered.",
+      message: "Hatch Tracker, CW and player stats commands registered.",
       count: ALL_COMMANDS.length,
       commands: result
     });
@@ -284,8 +290,9 @@ async function routeDiscord(request, env, ctx) {
   const isCWCommand =
     interaction?.type === 2 &&
     (command === "cw" || CW_STATS_COMMAND_NAMES.has(command));
+  const isPlayerCommand = isPlayerStatsInteraction(interaction);
 
-  if (!isCWCommand) {
+  if (!isCWCommand && !isPlayerCommand) {
     return hatchTracker.fetch(request, env, ctx);
   }
 
@@ -293,6 +300,10 @@ async function routeDiscord(request, env, ctx) {
     return new Response("Invalid request signature.", {
       status: 401
     });
+  }
+
+  if (isPlayerCommand) {
+    return handlePlayerStatsInteraction(interaction, env, ctx);
   }
 
   if (command === "cw") {
