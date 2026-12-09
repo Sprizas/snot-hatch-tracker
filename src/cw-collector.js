@@ -41,7 +41,7 @@ function optionalRank(value) {
   }
 }
 
-function userIdValue(member, index) {
+function userIdValue(member) {
   for (const key of ["u", "id", "user_id", "userid", "userId", "uid"]) {
     const value = member?.[key];
     if (typeof value === "number" && !Number.isSafeInteger(value)) continue;
@@ -49,7 +49,7 @@ function userIdValue(member, index) {
     const id = String(value).trim();
     if (/^[1-9]\d*$/.test(id)) return id;
   }
-  throw new Error(`Member ${index + 1} has no valid Roblox user ID. Fields: ${Object.keys(member || {}).join(", ")}`);
+  return null;
 }
 
 async function fetchClan(clanId) {
@@ -93,14 +93,19 @@ async function fetchClan(clanId) {
 }
 
 function normalizeClan(clan) {
-  const members = clan.members.map((member, index) => {
-    const userId = userIdValue(member, index);
+  const skippedMembers = [];
+  const members = clan.members.flatMap((member, index) => {
+    const userId = userIdValue(member);
+    if (!userId) {
+      skippedMembers.push(index + 1);
+      return [];
+    }
     const username = String(firstValue(member, ["n", "username", "name"]) ?? "");
     const displayName = String(firstValue(member, ["d", "display_name", "displayName"]) ?? username);
     const label = `member ${index + 1} (${userId})`;
     const joined = firstValue(member, ["j", "joined_at", "joinedAt"]);
 
-    return {
+    return [{
       user_id: userId,
       username,
       display_name: displayName,
@@ -110,7 +115,7 @@ function normalizeClan(clan) {
         rank: optionalRank(firstValue(member, ["r", "rank"])),
         joined_at: typeof joined === "number" || typeof joined === "string" ? joined : null
       })
-    };
+    }];
   });
 
   const memberIds = members.map(member => member.user_id);
@@ -119,9 +124,9 @@ function normalizeClan(clan) {
   }
   memberIds.sort();
 
-  const memberCount = numberValue(firstValue(clan, ["mc", "member_count", "memberCount"]), "clan member count", true) ?? members.length;
-  if (memberCount !== members.length) {
-    throw new Error(`Incomplete clan member list: expected ${memberCount}, received ${members.length}`);
+  const memberCount = numberValue(firstValue(clan, ["mc", "member_count", "memberCount"]), "clan member count", true) ?? clan.members.length;
+  if (memberCount !== clan.members.length) {
+    throw new Error(`Incomplete clan member list: expected ${memberCount}, received ${clan.members.length}`);
   }
 
   return {
@@ -133,8 +138,10 @@ function normalizeClan(clan) {
     payload_json: JSON.stringify({
       name: String(clan.name ?? ""),
       tag: String(clan.tag ?? ""),
-      member_ids: memberIds
+      member_ids: memberIds,
+      unidentified_member_count: skippedMembers.length
     }),
+    skippedMembers,
     members
   };
 }
@@ -167,6 +174,10 @@ async function collectClan(env, clanId) {
   const rawClan = await fetchClan(clanId);
   const clan = normalizeClan(rawClan);
   const capturedAt = unixNow();
+
+  if (clan.skippedMembers.length) {
+    console.warn(`CW collection for ${clanId}: skipping ${clan.skippedMembers.length} unidentified member(s) at API positions ${clan.skippedMembers.join(", ")}. Clan totals will still be saved.`);
+  }
 
   const previousClan = await db.prepare(`
     SELECT * FROM cw_clan_snapshots
@@ -260,7 +271,9 @@ async function collectClan(env, clanId) {
     member_count: clan.member_count,
     clan_snapshot_saved: clanSaved,
     member_snapshots_saved: membersSaved,
-    unchanged_members: clan.member_count - membersSaved
+    identified_members: clan.members.length,
+    skipped_members: clan.skippedMembers.length,
+    unchanged_members: clan.members.length - membersSaved
   };
 }
 
