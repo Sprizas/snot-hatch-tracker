@@ -299,20 +299,44 @@ function updatedFooter(data, showLegacy = true) {
   if (data.unidentified_members) footer += `\n*${data.unidentified_members} unidentified member(s) omitted from individual rankings.*`;
   return footer;
 }
+// Discord embeds allow a longer description than plain message content.
+// Keep all 25 clan members visible, including members without a baseline.
+const LEADERBOARD_DESCRIPTION_LIMIT = 4096;
+
+function leaderboardName(member) {
+  const name = String(member.display_name || member.username || member.user_id || "Unknown");
+  const chars = Array.from(name);
+  return safeName(chars.length > 48 ? chars.slice(0, 48).join("") + "…" : name);
+}
+
 function leaderboard(heading, members, field, formatter, footer = "") {
   const sorted = sortByValue(members, field);
-  if (!sorted.length) return heading + "\n\nData is still being collected." + footer;
-  let message = heading + "\n\n";
+  const ranked = new Set(sorted);
+  const missing = members.filter(member => !ranked.has(member));
+  const rows = sorted.map((member, index) =>
+    `**${index + 1}.** ${leaderboardName(member)} — ${formatter(member[field])}`);
+  for (const member of missing) {
+    rows.push(`• ${leaderboardName(member)} — Collecting data`);
+  }
+  const prefix = heading + "\n\n";
+  const emptyNote = sorted.length ? "" : "Data is still being collected.\n\n";
+  const missingNote = missing.length ? `\n\n${missing.length} member(s) have insufficient history.` : "";
+  const suffix = missingNote + footer;
+  let body = emptyNote;
   let included = 0;
-  for (const member of sorted.slice(0, 20)) {
-    const line = `**${included + 1}.** ${displayName(member)} — ${formatter(member[field])}\n`;
-    if (message.length + line.length + footer.length + 100 > 2000) break;
-    message += line;
+  for (const line of rows) {
+    // Reserve room for a count if a future, unusually large roster exceeds
+    // the embed limit. Normal clans do not need truncation or pagination.
+    if (prefix.length + body.length + line.length + 1 + suffix.length + 100 > LEADERBOARD_DESCRIPTION_LIMIT) break;
+    body += line + "\n";
     included++;
   }
-  if (included < sorted.length) message += `\nShowing ${included} of ${sorted.length} members with data.\n`;
-  if (sorted.length < members.length) message += `\n${members.length - sorted.length} member(s) have insufficient history.\n`;
-  return message + footer;
+  const count = included < rows.length
+    ? `\nShowing ${included} of ${rows.length} members.\n` : "";
+  return { embeds: [{
+    description: prefix + body.trimEnd() + count + suffix,
+    color: field === "hourly_points" ? 3447003 : 10181046
+  }] };
 }
 
 async function processStatsCommand(interaction, env) {
@@ -376,7 +400,12 @@ async function editOriginal(interaction, env, content) {
   const url = `${DISCORD_API}/webhooks/${applicationId}/${interaction.token}/messages/@original`;
   const response = await fetch(url, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: String(content).slice(0, 2000), allowed_mentions: { parse: [] } }),
+    body: JSON.stringify({
+      ...(content && typeof content === "object" && Array.isArray(content.embeds)
+        ? { content: "", embeds: content.embeds }
+        : { content: String(content).slice(0, 2000), embeds: [] }),
+      allowed_mentions: { parse: [] }
+    }),
     signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Discord response failed: HTTP ${response.status}`);
