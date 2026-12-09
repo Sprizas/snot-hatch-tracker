@@ -32,29 +32,65 @@ const icons={
   more:'<circle cx="7" cy="20" r="4" fill="#c39ee7"/><circle cx="20" cy="20" r="4" fill="#c39ee7"/><circle cx="33" cy="20" r="4" fill="#c39ee7"/>'
 };
 function icon(key,x,y){return `<g transform="translate(${x} ${y})">${icons[key]||icons.more}</g>`;}
+// Keep each page short enough to remain readable in Discord's mobile media viewer.
+const GRID_TOP = 374;
+const GRID_STEP = 132;
+const PAGE_LABELS = {overview:'Overview', ranks:'Global rankings', masteries:'Masteries', more:'More statistics'};
 function tile(x,y,w,h,label,value,hero=false,key=null) {
-  const v=trim(value,25); const labelText=trim(label,hero?22:27);const size=hero?(labelText.length>14?28:32):(labelText.length>20?27:34);
-  return rect(x,y,w,h,hero?C.tile:C.panel)+ (key?icon(key,x+24,y+27):'') +text(x+(key?76:22),y+60,labelText,size,C.muted,400)+text(x+22,y+143,v,v.length>17?32:v.length>13?39:hero?55:48,hero?C.accent:C.light,700);
+  const v=trim(value,25);
+  const labelText=trim(label,hero?22:27);
+  const available=w-(key?80:44);
+  const labelSize=Math.min(hero?31:32, Math.floor(available / Math.max(1,labelText.length*0.56)));
+  const valueSize=Math.min(hero?49:46, Math.floor((w-44) / Math.max(1,v.length*0.62)));
+  return rect(x,y,w,h,hero?C.tile:C.panel,19)
+    +(key?icon(key,x+22,y+13):'')
+    +text(x+(key?76:22),y+46,labelText,labelSize,C.muted,400)
+    +text(x+22,y+h-23,v,valueSize,hero?C.accent:C.light,700);
 }
-function avatar(p,uri){const x=30,y=77,d=127;let a=rect(x,y,d,d,'#30243e',d/2);if(typeof uri==='string'&&/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(uri)&&uri.length<2_000_000){a+=`<image xlink:href="${esc(uri)}" x="${x}" y="${y}" width="${d}" height="${d}" clip-path="url(#avatar)" preserveAspectRatio="xMidYMid slice"/>`;}else{a+='<g stroke="#bf8cf0" stroke-width="7" stroke-linecap="round" fill="none"><circle cx="93.5" cy="124" r="15"/><path d="M66 174C66 142 121 142 121 174"/></g>';}return a;}
-const TABS=[['overview','Overview',30,235],['ranks','Ranks',282,163],['masteries','Masteries',462,245],['more','More',724,146]];
-function tabs(page){return TABS.map(([k,label,x,w])=>(page===k?rect(x,495,w,74,C.active,37):'')+text(x+w/2,545,label,33,page===k?C.light:C.muted,page===k?650:500,'middle')).join('');}
-function shell(p,clan,page,height,content,avatarUri){const tag=clan?.tag?`[${clan.tag}]`:p.clan?`[${p.clan}]`:'';const name=trim(p.display||p.name||'Player',23);const clanText=trim(`${clan?.name||''} ${tag}`.trim()||p.title||'Pets Universe',38);const s=p.stats;const hero=[['Total value',compact(s.TotalRAP)],['Uniques hatched',full(s.UniqueHatched)],['Eggs opened',compact(s.TotalEggs)]];return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${height}" viewBox="0 0 ${W} ${height}"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#100e16"/><stop offset=".15" stop-color="${C.bg}"/><stop offset="1" stop-color="${C.bg}"/></linearGradient><clipPath id="avatar"><circle cx="93.5" cy="140.5" r="63.5"/></clipPath></defs><rect width="900" height="${height}" rx="32" fill="url(#bg)"/><g font-family="Inter, DejaVu Sans, sans-serif">${avatar(p,avatarUri)}${text(178,98,name,name.length>17?49:60,C.light,700)}${text(178,171,'@'+trim(p.name||'Unknown',29),36,C.muted,400)}${text(178,232,clanText,33,C.accent,450)}${hero.map(([l,v],i)=>tile(30+i*289,278,269,180,l,v,true)).join('')}${tabs(page)}${content}<path d="M30 ${height-112}H875" stroke="${C.line}" stroke-width="2"/>${text(30,height-19,'Pets Universe • Player Statistics',34,C.muted,400)}</g></svg>`;}
+function avatar(p,uri){
+  const x=30,y=26,d=116;
+  let a=rect(x,y,d,d,'#30243e',d/2);
+  if(typeof uri==='string'&&/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(uri)&&uri.length<2_000_000){
+    a+=`<image xlink:href="${esc(uri)}" x="${x}" y="${y}" width="${d}" height="${d}" clip-path="url(#avatar)" preserveAspectRatio="xMidYMid slice"/>`;
+  }else{
+    a+='<g stroke="#bf8cf0" stroke-width="6" stroke-linecap="round" fill="none"><circle cx="88" cy="69" r="14"/><path d="M63 113C63 84 113 84 113 113"/></g>';
+  }
+  return a;
+}
+function shell(p,clan,page,height,content,avatarUri){
+  const tag=clan?.tag?`[${clan.tag}]`:p.clan?`[${p.clan}]`:'';
+  const name=trim(p.display||p.name||'Player',23);
+  const clanText=trim(`${clan?.name||''} ${tag}`.trim()||p.title||'Pets Universe',38);
+  const s=p.stats;
+  const hero=[['Total value',compact(s.TotalRAP)],['Uniques hatched',full(s.UniqueHatched)],['Eggs opened',compact(s.TotalEggs)]];
+  const nameSize=Math.min(54,Math.floor(686/Math.max(1,name.length*0.60)));
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${height}" viewBox="0 0 ${W} ${height}">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#100e16"/><stop offset=".15" stop-color="${C.bg}"/><stop offset="1" stop-color="${C.bg}"/></linearGradient><clipPath id="avatar"><circle cx="88" cy="84" r="58"/></clipPath></defs>
+  <rect width="900" height="${height}" rx="28" fill="url(#bg)"/>
+  <g font-family="Inter, DejaVu Sans, sans-serif">${avatar(p,avatarUri)}
+  ${text(168,72,name,nameSize,C.light,700)}
+  ${text(168,111,'@'+trim(p.name||'Unknown',29),30,C.muted,400)}
+  ${text(168,147,clanText,28,C.accent,450)}
+  ${hero.map(([l,v],i)=>tile(30+i*289,174,269,132,l,v,true)).join('')}
+  ${text(30,353,PAGE_LABELS[page],32,C.accent,650)}
+  ${content}<path d="M30 ${height-56}H875" stroke="${C.line}" stroke-width="2"/>
+  ${text(30,height-20,'Pets Universe • Player Statistics',26,C.muted,400)}</g></svg>`;
+}
 const MASTERIES=['Hatching','Playtime','Fruits','Fishing','Crafting','Flowers','Potions','Breakables'];
 const RANKS=[['Coins','CoinsInfo','coin'],['Rubies','RubiesInfo','ruby'],['Eggs','EggsInfo','egg'],['Secrets','SecretsInfo','rank'],['Time played','TimeInfo','clock'],['Moon rebirths','MoonRebirthsInfo','rebirth'],['Honey flowers','HoneyFlowersTotalInfo','rank'],['Honey bank raid','HoneyBankRaidTotalInfo','rank'],['Honey fishing','HoneyFishTotalInfo','rank'],['Thanksgiving treats','TgTreatsR2Info','rank'],['Event breakables','TgBreakablesR2Info','break']];
-function grid(rows){return rows.map(([l,v,k],i)=>tile(30+(i%2)*434,606+Math.floor(i/2)*196,412,176,l,v,false,k)).join('');}
+function grid(rows){return rows.map(([l,v,k],i)=>tile(30+(i%2)*434,GRID_TOP+Math.floor(i/2)*GRID_STEP,412,120,l,v,false,k)).join('');}
 export function buildPlayerCardSvg(data,page='overview',avatarDataUri=''){
-  const p=data?.player;if(!data?.ok||!p||p.private||!p.stats||typeof p.stats!=='object')throw new Error('Public player profile required');const s=p.stats;let a='',height=1536;
+  const p=data?.player;if(!data?.ok||!p||p.private||!p.stats||typeof p.stats!=='object')throw new Error('Public player profile required');const s=p.stats;let a='',height=GRID_TOP+4*GRID_STEP+66;
   if(page==='overview'){
     a=grid([['Coins',compact(s.TotalCoins),'coin'],['Rubies',compact(s.TotalRubies),'ruby'],['Gems',compact(s.TotalGems),'gem'],['Item luck',percent(s.ItemLuckBonus),'luck'],['Eggs opened',compact(s.TotalEggs),'egg'],['Time played',duration(s.TotalTime),'clock'],['Breakables',compact(s.TotalBreakables),'break'],['Rebirths',full(s.Rebirths),'rebirth']]);
   }else if(page==='masteries'){
     const ms=s._ms||{};const keys=[...new Set([...MASTERIES,...Object.keys(ms)])].filter(k=>n(ms[k])!==null).slice(0,20);
-    if(!keys.length){a=text(30,660,'No public mastery data available.',32,C.muted);height=800;}
-    else{a=keys.map((k,i)=>{const level=Math.max(0,Math.floor(n(ms[k])));const y=606+i*105;return text(30,y+33,trim(k),34,C.light,500)+text(875,y+33,level>=150?'MAX':`${level} / 150`,29,C.accent,600,'end')+rect(30,y+52,845,12,C.line,6)+(level>0?rect(30,y+52,Math.min(1,level/150)*845,12,'#b67ce8',6):'');}).join('');height=606+keys.length*105+138;}
+    if(!keys.length){a=text(30,GRID_TOP+40,'No public mastery data available.',32,C.muted);height=GRID_TOP+140;}
+    else{a=keys.map((k,i)=>{const level=Math.max(0,Math.floor(n(ms[k])));const y=GRID_TOP+i*70;return text(30,y+29,trim(k),31,C.light,500)+text(875,y+29,level>=150?'MAX':`${level} / 150`,29,C.accent,600,'end')+rect(30,y+43,845,10,C.line,6)+(level>0?rect(30,y+43,Math.min(1,level/150)*845,10,'#b67ce8',6):'');}).join('');height=GRID_TOP+keys.length*70+66;}
   }else if(page==='ranks'){
-    const rows=RANKS.filter(([,k])=>p.ranks?.[k]!=null).map(([l,k,ic])=>[l,rank(p.ranks[k]),ic]);if(!rows.length)rows.push(['Rankings','Unavailable','rank']);a=grid(rows);height=606+Math.ceil(rows.length/2)*196+146;
+    const rows=RANKS.filter(([,k])=>p.ranks?.[k]!=null).map(([l,k,ic])=>[l,rank(p.ranks[k]),ic]);if(!rows.length)rows.push(['Rankings','Unavailable','rank']);a=grid(rows);height=GRID_TOP+Math.ceil(rows.length/2)*GRID_STEP+66;
   }else if(page==='more'){
-    const rows=[['Fishing catches',compact(s.ItemsFished),'more'],['Fishing luck',mult(s.FishingLuck),'luck'],['Fruits destroyed',compact(s.FruitsDestroyed),'break'],['VIP chests opened',full(s.VIPChestOpened),'more'],['Special upgrades',full(s.SpecialUpgradesOwned),'more'],['Playtime gifts',full(s.PlaytimeGiftsClaimed),'clock'],['Chests destroyed',full(s.ChestsDestroyed),'break'],['Upgrades bought',full(s.UpgradesBought),'more'],['Bosses defeated',full(s.BossesDefeated),'break'],['Mythics hatched',full(s.MythicsHatched),'egg'],['Exotics hatched',full(s.ExoticsHatched),'egg'],['Exclusives hatched',full(s.ExclusiveHatched),'egg']];a=grid(rows);height=606+Math.ceil(rows.length/2)*196+146;
+    const rows=[['Fishing catches',compact(s.ItemsFished),'more'],['Fishing luck',mult(s.FishingLuck),'luck'],['Fruits destroyed',compact(s.FruitsDestroyed),'break'],['VIP chests opened',full(s.VIPChestOpened),'more'],['Special upgrades',full(s.SpecialUpgradesOwned),'more'],['Playtime gifts',full(s.PlaytimeGiftsClaimed),'clock'],['Chests destroyed',full(s.ChestsDestroyed),'break'],['Upgrades bought',full(s.UpgradesBought),'more'],['Bosses defeated',full(s.BossesDefeated),'break'],['Mythics hatched',full(s.MythicsHatched),'egg'],['Exotics hatched',full(s.ExoticsHatched),'egg'],['Exclusives hatched',full(s.ExclusiveHatched),'egg']];a=grid(rows);height=GRID_TOP+Math.ceil(rows.length/2)*GRID_STEP+66;
   }else throw new Error('Unknown graphical profile page');
   return shell(p,data.clan,page,height,a,avatarDataUri);
 }
@@ -73,36 +109,61 @@ async function initializeRenderer() {
   await initialization;
 }
 
+function trustedRobloxCdn(url) {
+  return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+    (url.hostname === "rbxcdn.com" || url.hostname.endsWith(".rbxcdn.com"));
+}
+
+async function getThumbnailImage(imageUrl) {
+  let url = new URL(imageUrl);
+  for (let hop = 0; hop < 3; hop++) {
+    if (!trustedRobloxCdn(url)) throw new Error("Unexpected thumbnail CDN host");
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(3500), redirect: "manual",
+      headers: {Accept: "image/png,image/jpeg;q=0.9"}
+    });
+    if ([301,302,303,307,308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location) throw new Error("Thumbnail redirect missing location");
+      url = new URL(location,url);
+      continue;
+    }
+    if (!response.ok) throw new Error(`Thumbnail image HTTP ${response.status}`);
+    if (Number(response.headers.get("content-length")) > MAX_AVATAR_BYTES) throw new Error("Thumbnail too large");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > MAX_AVATAR_BYTES) throw new Error("Invalid thumbnail size");
+    // Check actual image bytes rather than relying on the CDN Content-Type header.
+    const png = bytes.length >= 8 && [137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v);
+    const jpeg = bytes.length >= 3 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255;
+    if (!png && !jpeg) throw new Error("Thumbnail is not a PNG or JPEG");
+    let binary = "";
+    for (let i=0;i<bytes.length;i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return `data:image/${png?"png":"jpeg"};base64,${btoa(binary)}`;
+  }
+  throw new Error("Too many thumbnail redirects");
+}
+
 export async function loadPlayerAvatarDataUri(userId) {
   const id = String(userId ?? "");
   if (!/^\d{1,20}$/.test(id)) return "";
-  try {
-    const url = new URL("https://thumbnails.roblox.com/v1/users/avatar");
-    url.search = new URLSearchParams({
-      userIds: id, size: "150x150", format: "Png", isCircular: "false"
-    }).toString();
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return "";
-    const result = await response.json();
-    const avatar = result.data?.[0];
-    if (avatar?.state !== "Completed" || !avatar.imageUrl) return "";
-    const imageUrl = new URL(avatar.imageUrl);
-    if (imageUrl.protocol !== "https:" || imageUrl.hostname !== "tr.rbxcdn.com") return "";
-    const image = await fetch(imageUrl, {
-      signal: AbortSignal.timeout(5000), redirect: "error"
-    });
-    if (!image.ok || !/^image\/png(?:;|$)/i.test(image.headers.get("content-type") || "")) return "";
-    if (Number(image.headers.get("content-length")) > MAX_AVATAR_BYTES) return "";
-    const bytes = new Uint8Array(await image.arrayBuffer());
-    if (!bytes.length || bytes.length > MAX_AVATAR_BYTES) return "";
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  // Prefer a headshot inside the circular profile tile. Fall back to the full avatar.
+  for (const kind of ["avatar-headshot", "avatar"]) {
+    try {
+      const url = new URL(`https://thumbnails.roblox.com/v1/users/${kind}`);
+      url.search = new URLSearchParams({userIds:id,size:"150x150",format:"Png",isCircular:"false"}).toString();
+      const response = await fetch(url, {signal:AbortSignal.timeout(3500),headers:{Accept:"application/json"}});
+      if (!response.ok) throw new Error(`Thumbnail API HTTP ${response.status}`);
+      const result = await response.json();
+      const thumbnail = result.data?.find(entry=>String(entry.targetId)===id);
+      if (thumbnail?.state !== "Completed" || !thumbnail.imageUrl) throw new Error(`Thumbnail state: ${thumbnail?.state || "missing"}`);
+      const uri = await getThumbnailImage(thumbnail.imageUrl);
+      console.log(`Player avatar loaded (${kind})`);
+      return uri;
+    } catch (error) {
+      console.warn(`Player avatar ${kind} unavailable: ${String(error?.message || error).slice(0,200)}`);
     }
-    return "data:image/png;base64," + btoa(binary);
-  } catch {
-    return "";
   }
+  return "";
 }
 
 export async function renderPlayerCardPng(data, page = "overview", avatarDataUri = "") {
