@@ -1,9 +1,11 @@
 import { getCWGuildSettings } from "./cw-settings.js";
+import { readCWWarState, classifyCWWar } from "./cw-war-state.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const TIME_ZONE = "Europe/Vilnius";
 const LEGACY_CLAN_ID = "c1iikx0cgf14";
 const LEGACY_TOLERANCE_MS = 10 * 60 * 1000;
+const POINTS_COMMANDS = new Set(["rank", "hourly", "stats", "hourlyrank"]);
 
 const MEMBER_OPTIONS = [
   { name: "user", description: "Select a linked Discord user", type: 6, required: false },
@@ -75,6 +77,26 @@ function readMemberIds(snapshot) {
   return Array.isArray(ids) ? [...new Set(ids.map(String))] : [];
 }
 
+// Only explicitly tagged snapshots within the confirmed current war count.
+// Untagged archived CW points remain preserved, but never enter new-war gains.
+function belongsToWar(snapshot, war, cutoff) {
+  const capturedAt = numeric(snapshot?.captured_at);
+  return Boolean(war?.active && snapshot && capturedAt !== null &&
+    readPayload(snapshot)?.war_id === war.battle_id &&
+    capturedAt >= war.start_at && capturedAt < war.end_at && capturedAt <= cutoff);
+}
+
+function warUnavailable(war) {
+  if (!war || war.phase === "unknown") {
+    return "⚠️ **Clan War status unavailable.** CW points statistics are paused until the schedule is confirmed. Rubies tracking continues.";
+  }
+  const next = war.phase === "upcoming" ? numeric(war.start_at) : numeric(war.next_start_at);
+  const name = war.phase === "upcoming" ? war.battle_name : war.next_name;
+  return "⚔️ **No Clan War is currently active.**\nCW points tracking is paused between wars." +
+    (next !== null && next > unixNow() ? `\nNext war: ${safeName(name || "Clan War")} — <t:${next}:F> (<t:${next}:R>)` : "") +
+    "\nRubies tracking continues.";
+}
+
 async function getClanSnapshot(env, clanId, cutoff) {
   return env.DB.prepare(`
     SELECT * FROM cw_clan_snapshots
@@ -113,7 +135,7 @@ async function getLegacyBaseline(env, clanId, cutoff, memberIds) {
   const result = await env.DB.prepare(`
     SELECT source_sheet, captured_at_ms, row_json
     FROM cw_legacy_history_snot
-    WHERE source_sheet IN ('ClanHistory', 'MemberHistory', 'RubiesHistory', 'MemberRubiesHistory')
+    WHERE source_sheet IN ('RubiesHistory', 'MemberRubiesHistory')
       AND captured_at_ms BETWEEN ? AND ?
     ORDER BY captured_at_ms DESC, id DESC
   `).bind(cutoffMs - LEGACY_TOLERANCE_MS, cutoffMs).all();
@@ -124,9 +146,8 @@ async function getLegacyBaseline(env, clanId, cutoff, memberIds) {
     let row;
     try { row = JSON.parse(record.row_json); } catch { continue; }
     if (!Array.isArray(row)) continue;
-    const isRubies = record.source_sheet === "RubiesHistory" || record.source_sheet === "MemberRubiesHistory";
-    const field = isRubies ? "rubies" : "points";
-    if (record.source_sheet === "ClanHistory" || record.source_sheet === "RubiesHistory") {
+    const field = "rubies";
+    if (record.source_sheet === "RubiesHistory") {
       if (seenClan.has(field)) continue;
       seenClan.add(field);
       baseline[field] = numeric(row[1]);
@@ -148,7 +169,7 @@ async function getLegacyBaseline(env, clanId, cutoff, memberIds) {
   return baseline;
 }
 
-async function getBaseline(env, clanId, cutoff, memberIds, endTime) {
+async function getBaseline(env, clanId, cutoff, memberIds, endTime, war) {
   if (cutoff > endTime) return emptyBaseline();
   const clan = await getClanSnapshot(env, clanId, cutoff);
   if (!clan) return getLegacyBaseline(env, clanId, cutoff, memberIds);
@@ -156,7 +177,16 @@ async function getBaseline(env, clanId, cutoff, memberIds, endTime) {
   // boundary can be older than the boundary itself. Respect roster changes.
   const eligible = new Set(readMemberIds(clan));
   const members = await getMemberSnapshots(env, clanId, memberIds.filter(id => eligible.has(id)), cutoff);
-  return { points: numeric(clan.clan_points), rubies: numeric(clan.rubies), members, legacy: false };
+  const sameWar = belongsToWar(clan, war, cutoff);
+  const baselineMembers = new Map();
+  for (const [id, member] of members) {
+    baselineMembers.set(id, {
+      points: sameWar && belongsToWar(member, war, cutoff) ? numeric(member.points) : null,
+      rubies: numeric(member.rubies)
+    });
+  }
+  return { points: sameWar ? numeric(clan.clan_points) : null,
+    rubies: numeric(clan.rubies), members: baselineMembers, legacy: false };
 }
 
 function sortByValue(members, field) {
@@ -167,7 +197,7 @@ function assignRanks(members, field, rankField) {
   sortByValue(members, field).forEach((member, index) => { member[rankField] = index + 1; });
 }
 
-async function loadClanData(env, settings) {
+async function loadClanData(env, settings, war = null) {
   const clanId = String(settings.clan_id);
   const state = await env.DB.prepare(`SELECT * FROM cw_collection_state WHERE clan_id = ? LIMIT 1`).bind(clanId).first();
   if (!state?.last_success_at) return null;
@@ -176,22 +206,28 @@ async function loadClanData(env, settings) {
   const currentClan = await getClanSnapshot(env, clanId, endTime);
   if (!currentClan) return null;
   const ids = readMemberIds(currentClan);
+  const pointsReady = Boolean(war?.active &&
+    numeric(state.last_points_collection_at) === endTime &&
+    endTime >= war.start_at && endTime < war.end_at &&
+    belongsToWar(currentClan, war, endTime) && numeric(currentClan.clan_points) !== null); 
+  const pointsWar = pointsReady ? war : null;
   const [currentMembers, hourly, daily, today] = await Promise.all([
     getMemberSnapshots(env, clanId, ids, endTime),
-    getBaseline(env, clanId, endTime - 3600, ids, endTime),
-    getBaseline(env, clanId, endTime - 86400, ids, endTime),
-    getBaseline(env, clanId, todayCutoff, ids, endTime)
+    getBaseline(env, clanId, endTime - 3600, ids, endTime, pointsWar),
+    getBaseline(env, clanId, endTime - 86400, ids, endTime, pointsWar),
+    getBaseline(env, clanId, todayCutoff, ids, endTime, pointsWar)
   ]);
   const members = [];
   for (const id of ids) {
     const current = currentMembers.get(id);
     if (!current) continue;
     const h = hourly.members.get(id), d = daily.members.get(id), t = today.members.get(id);
+    const points = belongsToWar(current, pointsWar, endTime) ? numeric(current.points) : null;
     members.push({
       user_id: id, username: current.username, display_name: current.display_name,
-      points: numeric(current.points), rubies: numeric(current.rubies),
-      hourly_points: calculateGain(current.points, h?.points),
-      daily_points: calculateGain(current.points, d?.points),
+      points, rubies: numeric(current.rubies),
+      hourly_points: calculateGain(points, h?.points),
+      daily_points: calculateGain(points, d?.points),
       hourly_rubies: calculateGain(current.rubies, h?.rubies),
       daily_rubies: calculateGain(current.rubies, d?.rubies),
       today_rubies: calculateGain(current.rubies, t?.rubies),
@@ -203,12 +239,13 @@ async function loadClanData(env, settings) {
   const payload = readPayload(currentClan);
   return {
     clan_id: clanId, clan_name: payload.name || settings.clan_name || clanId,
-    clan_tag: payload.tag || "", points: currentClan.clan_points, rubies: currentClan.rubies,
+    clan_tag: payload.tag || "", points: pointsReady ? currentClan.clan_points : null, rubies: currentClan.rubies,
+    points_ready: pointsReady,
     global_rank: currentClan.global_rank, season_rank: currentClan.season_rank,
     member_count: currentClan.member_count,
     unidentified_members: Math.max(0, Number(currentClan.member_count || 0) - members.length),
-    hourly_points: calculateGain(currentClan.clan_points, hourly.points),
-    daily_points: calculateGain(currentClan.clan_points, daily.points),
+    hourly_points: calculateGain(pointsReady ? currentClan.clan_points : null, hourly.points),
+    daily_points: calculateGain(pointsReady ? currentClan.clan_points : null, daily.points),
     hourly_rubies: calculateGain(currentClan.rubies, hourly.rubies),
     daily_rubies: calculateGain(currentClan.rubies, daily.rubies),
     today_rubies: calculateGain(currentClan.rubies, today.rubies),
@@ -255,10 +292,10 @@ async function resolveMember(env, interaction, members) {
   return member;
 }
 
-function updatedFooter(data) {
+function updatedFooter(data, showLegacy = true) {
   let footer = `\n\n*Updated <t:${data.updated_at}:R>*`;
   if (data.stale) footer += "\n⚠️ Collection is delayed. These are the last recorded values.";
-  if (data.uses_legacy) footer += "\n*Historical gains may use archived observations up to 10 minutes before the requested baseline.*";
+  if (showLegacy && data.uses_legacy) footer += "\n*Historical gains may use archived observations up to 10 minutes before the requested baseline.*";
   if (data.unidentified_members) footer += `\n*${data.unidentified_members} unidentified member(s) omitted from individual rankings.*`;
   return footer;
 }
@@ -282,10 +319,19 @@ async function processStatsCommand(interaction, env) {
   const command = interaction.data.name;
   const settings = await getCWGuildSettings(env, String(interaction.guild_id));
   if (!settings) return "Clan Wars is not configured in this server. Ask an administrator to run `/cw setup`.";
-  const data = await loadClanData(env, settings);
+  // Rubies commands do not depend on war state or the schedule endpoint.
+  const isPointsCommand = POINTS_COMMANDS.has(command);
+  const war = isPointsCommand ? await readCWWarState(env) : null;
+  if (isPointsCommand && !war.active) return warUnavailable(war);
+  const data = await loadClanData(env, settings, war);
   if (!data) return "Clan data is still being collected. Try again after the first successful collection.";
   const clan = safeName(data.clan_tag || data.clan_name);
-  const footer = updatedFooter(data);
+  if (isPointsCommand) {
+    const latest = classifyCWWar(war);
+    if (!latest.active) return warUnavailable(latest);
+    if (!data.points_ready) return "⚔️ **" + safeName(war.battle_name || war.battle_id) + "**\nWaiting for the first valid points collection for this war.";
+  }
+  const footer = updatedFooter(data, !isPointsCommand) + (isPointsCommand ? `\n*War: ${safeName(war.battle_name || war.battle_id)}*` : "");
   if (command === "hourlyrank") return leaderboard(`📈 **${clan} Hourly Points Leaderboard**`, data.members, "hourly_points", formatGain, footer);
   if (command === "rubiesrank") return leaderboard(`💎 **${clan} Rubies Leaderboard**`, data.members, "rubies", formatNumber, footer);
   if (command === "rubiesstats") return [
