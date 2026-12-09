@@ -6,6 +6,7 @@ compatibility_date = "2026-12-03"
 [vars]
 DISCORD_APPLICATION_ID = "1578048906791624835"
 DISCORD_PUBLIC_KEY = "a87dfef3b0b3963c6c631fd0a5e063c2c828b94db4ccbdda8ff9787b7be14a17"
+SEPARATE_TRACKER_CRONS = "true"
 
 [observability]
 enabled = true
@@ -26,7 +27,7 @@ persist = true
 enabled = false
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "*/5 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
