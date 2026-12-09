@@ -1,5 +1,10 @@
-// SVG artwork for the Pets Universe profile command. No network or DB access.
-// A PNG renderer and Discord attachment integration are required separately.
+// Pets Universe player cards: SVG design, avatar loading and PNG rendering.
+// No D1 access.
+import { Resvg, initWasm } from "@resvg/resvg-wasm";
+import wasmModule from "@resvg/resvg-wasm/index_bg.wasm";
+import regularFont from "@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf";
+import boldFont from "@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf";
+
 const W = 900;
 const C = {bg:'#17131d', panel:'#201b2a', tile:'#2b2039', muted:'#ada8b5', accent:'#d2adf6', light:'#faf9fd', line:'#42354e', active:'#2b2b2d'};
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
@@ -52,4 +57,72 @@ export function buildPlayerCardSvg(data,page='overview',avatarDataUri=''){
     const rows=[['Fishing catches',compact(s.ItemsFished),'more'],['Fishing luck',mult(s.FishingLuck),'luck'],['Fruits destroyed',compact(s.FruitsDestroyed),'break'],['VIP chests opened',full(s.VIPChestOpened),'more'],['Special upgrades',full(s.SpecialUpgradesOwned),'more'],['Playtime gifts',full(s.PlaytimeGiftsClaimed),'clock'],['Chests destroyed',full(s.ChestsDestroyed),'break'],['Upgrades bought',full(s.UpgradesBought),'more'],['Bosses defeated',full(s.BossesDefeated),'break'],['Mythics hatched',full(s.MythicsHatched),'egg'],['Exotics hatched',full(s.ExoticsHatched),'egg'],['Exclusives hatched',full(s.ExclusiveHatched),'egg']];a=grid(rows);height=606+Math.ceil(rows.length/2)*196+146;
   }else throw new Error('Unknown graphical profile page');
   return shell(p,data.clan,page,height,a,avatarDataUri);
+}
+
+const PAGES = new Set(["overview", "ranks", "masteries", "more"]);
+const MAX_AVATAR_BYTES = 250000;
+let initialization;
+
+async function initializeRenderer() {
+  if (!initialization) {
+    initialization = initWasm(wasmModule).catch(error => {
+      initialization = undefined;
+      throw error;
+    });
+  }
+  await initialization;
+}
+
+export async function loadPlayerAvatarDataUri(userId) {
+  const id = String(userId ?? "");
+  if (!/^\d{1,20}$/.test(id)) return "";
+  try {
+    const url = new URL("https://thumbnails.roblox.com/v1/users/avatar");
+    url.search = new URLSearchParams({
+      userIds: id, size: "150x150", format: "Png", isCircular: "false"
+    }).toString();
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return "";
+    const result = await response.json();
+    const avatar = result.data?.[0];
+    if (avatar?.state !== "Completed" || !avatar.imageUrl) return "";
+    const imageUrl = new URL(avatar.imageUrl);
+    if (imageUrl.protocol !== "https:" || imageUrl.hostname !== "tr.rbxcdn.com") return "";
+    const image = await fetch(imageUrl, {
+      signal: AbortSignal.timeout(5000), redirect: "error"
+    });
+    if (!image.ok || !/^image\/png(?:;|$)/i.test(image.headers.get("content-type") || "")) return "";
+    if (Number(image.headers.get("content-length")) > MAX_AVATAR_BYTES) return "";
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    if (!bytes.length || bytes.length > MAX_AVATAR_BYTES) return "";
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return "data:image/png;base64," + btoa(binary);
+  } catch {
+    return "";
+  }
+}
+
+export async function renderPlayerCardPng(data, page = "overview", avatarDataUri = "") {
+  if (!PAGES.has(page)) throw new Error("Unknown player card page");
+  const svg = buildPlayerCardSvg(data, page, avatarDataUri);
+  await initializeRenderer();
+  const renderer = new Resvg(svg, {
+    fitTo: { mode: "width", value: 720 },
+    font: {
+      fontBuffers: [new Uint8Array(regularFont), new Uint8Array(boldFont)],
+      defaultFontFamily: "Inter",
+      sansSerifFamily: "Inter"
+    }
+  });
+  let image;
+  try {
+    image = renderer.render();
+    return new Uint8Array(image.asPng());
+  } finally {
+    image?.free();
+    renderer.free();
+  }
 }
