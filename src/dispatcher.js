@@ -78,6 +78,22 @@ async function getPingPreference(env, guildId, discordId) {
   }
 }
 
+// Per-player, per-server notification preferences. Missing entries mean ON.
+// This is separate from the existing personal ping preference.
+export function hatchNotificationPreferenceKey(guildId, discordId, rarity) {
+  const kind = String(rarity ?? "").trim().toLowerCase();
+  if (!["secret", "exclusive"].includes(kind)) throw new Error("Unsupported hatch rarity");
+  return `hatch_notify:${guildId}:${discordId}:${kind}`;
+}
+
+function hatchNotificationEnabled(rarity, storedValue) {
+  const kind = String(rarity ?? "").trim().toLowerCase();
+  if (!["secret", "exclusive"].includes(kind)) return false;
+  if (storedValue == null) return true;
+  try { return JSON.parse(storedValue) !== false; }
+  catch { return true; }
+}
+
 async function fetchValueItems() {
   try {
     const url = new URL(API_BASE);
@@ -293,28 +309,45 @@ async function dispatchNotifications(env) {
   // Filter old jobs in the send query even if more remain than the cleanup limit.
   const result = await env.DB.prepare(`
     SELECT d.hatch_id, d.guild_id, d.discord_id, d.payload_json,
-      d.attempts, s.channel_id, h.hatched_at AS saved_hatched_at
+      d.attempts, s.channel_id, h.hatched_at AS saved_hatched_at,
+      h.rarity AS saved_rarity, p.value AS notification_preference
     FROM hatch_notification_deliveries d
     INNER JOIN hatch_guild_settings s ON s.guild_id = d.guild_id
     INNER JOIN hatches h ON h.id = d.hatch_id
+    LEFT JOIN hatch_tracker_state p
+      ON p.key = 'hatch_notify:' || d.guild_id || ':' || d.discord_id || ':' || LOWER(TRIM(h.rarity))
     WHERE d.status = 'pending' AND d.next_attempt_at <= ?
       AND h.hatched_at >= ?
     ORDER BY d.created_at ASC
     LIMIT ?
   `).bind(now, NOTIFY_FROM, MAX_NOTIFICATIONS_PER_CYCLE).all();
   const rows = result.results || [];
-  if (!rows.length) return {sent: 0, errors: []};
-  const values = await fetchValueItems();
+  if (!rows.length) return {sent: 0, suppressedByPreference: 0, errors: []};
+  let values;
   let sent = 0;
+  let suppressedByPreference = 0;
   const errors = [];
   for (const row of rows) {
     try {
+      // Suppress only the selected server's pending delivery, never hatch history.
+      // Do not replay notifications that were intentionally disabled when processed.
+      if (!hatchNotificationEnabled(row.saved_rarity, row.notification_preference)) {
+        const removed = await env.DB.prepare(`
+          DELETE FROM hatch_notification_deliveries
+          WHERE hatch_id = ? AND guild_id = ? AND status = 'pending'
+        `).bind(String(row.hatch_id), String(row.guild_id)).run();
+        suppressedByPreference += Number(removed.meta?.changes || 0);
+        continue;
+      }
       const hatch = JSON.parse(row.payload_json);
       // Independent check against the canonical saved hatch timestamp.
       const hatchTime = Number(row.saved_hatched_at);
       if (!Number.isFinite(hatchTime) || hatchTime < NOTIFY_FROM) continue;
       hatch.hatched_at = hatchTime;
       hatch.id = String(row.hatch_id);
+      hatch.rarity = String(row.saved_rarity).trim();
+      // Fetch values only if at least one notification is actually eligible.
+      if (values === undefined) values = await fetchValueItems();
       await sendNotification(env, hatch, String(row.discord_id), String(row.guild_id), String(row.channel_id), values);
       await env.DB.prepare(`
         UPDATE hatch_notification_deliveries
@@ -335,7 +368,7 @@ async function dispatchNotifications(env) {
       console.error("Notification retry scheduled:", row.guild_id, message);
     }
   }
-  return {sent, errors};
+  return {sent, suppressedByPreference, errors};
 }
 
 async function runDispatcher(env) {
