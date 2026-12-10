@@ -1,6 +1,6 @@
 import hatchTracker from "./index.js";
-import { UI_COLORS, uiText, uiTextBlocks, uiDivider, uiButton, uiRow, uiContainer, uiMessage, uiCard, uiReply } from "./discord-ui.js";
-import { isHatchDetailsInteraction, handleHatchDetailsInteraction } from "./dispatcher.js";
+import { UI_COLORS, uiEscape, uiText, uiTextBlocks, uiDivider, uiButton, uiRow, uiContainer, uiMessage, uiCard, uiReply } from "./discord-ui.js";
+import { isHatchDetailsInteraction, handleHatchDetailsInteraction, hatchNotificationPreferenceKey } from "./dispatcher.js";
 import {
   runCWCollector,
   readCWWarState,
@@ -606,10 +606,11 @@ const HATCH_COMMANDS = [
 // tracking activity, not an external health probe or a guarantee of uptime.
 const UTILITY_COMMANDS = [
   { name: "help", description: "Browse the bot's commands by category", dm_permission: false },
-  { name: "botstatus", description: "Check recorded tracking and notification activity", dm_permission: false }
+  { name: "botstatus", description: "Check recorded tracking and notification activity", dm_permission: false },
+  { name: "settings", description: "Manage your hatch notifications and server settings", dm_permission: false }
 ];
 const HELP_PAGES = {
-  home: { label: "Overview", color: UI_COLORS.hatching, commands: ["help", "botstatus"] },
+  home: { label: "Overview", color: UI_COLORS.hatching, commands: ["help", "botstatus", "settings"] },
   hatch: { label: "Hatching", color: UI_COLORS.hatching, commands: ["link", "unlink", "my-accounts", "toggle-ping", "hatches", "rarest-pull", "rare-leaderboard", "hatch-stats"] },
   cw: { label: "Clan Wars", color: UI_COLORS.clanWars, commands: ["rank", "hourly", "stats", "hourlyrank"] },
   rubies: { label: "Rubies", color: UI_COLORS.rubies, commands: ["rubies", "rubiesrank", "rubiesstats", "rubiesdonations", "daily"] },
@@ -622,7 +623,7 @@ const HELP_PREFIX = "trackerhelp:";
 function utilityButtonId(interaction) { return String(interaction.data?.custom_id || ""); }
 function isUtilityInteraction(interaction) {
   return (interaction?.type === 2 && UTILITY_COMMANDS.some(c => c.name === interaction.data?.name)) ||
-    (interaction?.type === 3 && (utilityButtonId(interaction).startsWith(HELP_PREFIX) || utilityButtonId(interaction) === STATUS_BUTTON));
+    (interaction?.type === 3 && (utilityButtonId(interaction).startsWith(HELP_PREFIX) || utilityButtonId(interaction) === STATUS_BUTTON || utilityButtonId(interaction).startsWith(SETTINGS_PREFIX)));
 }
 function utilityHelp(page = "home") {
   const category = Object.hasOwn(HELP_PAGES, page) ? HELP_PAGES[page] : HELP_PAGES.home;
@@ -734,6 +735,7 @@ async function updateUtilityStatus(interaction, env) {
   if (!res.ok) throw new Error(`Bot status response failed: HTTP ${res.status}`);
 }
 function handleUtilityInteraction(interaction, env, ctx) {
+  if ((interaction.type === 2 && interaction.data?.name === "settings") || (interaction.type === 3 && utilityButtonId(interaction).startsWith(SETTINGS_PREFIX))) return handleSettingsInteraction(interaction, env, ctx);
   const invalid = () => uiReply({color: UI_COLORS.error, title: "Command unavailable", body: "Use this command inside a Discord server."}, {ephemeral: true});
   if (!/^[1-9]\d{0,19}$/.test(String(interaction.guild_id || ""))) return invalid();
   const button = interaction.type === 3;
@@ -746,6 +748,153 @@ function handleUtilityInteraction(interaction, env, ctx) {
   }
   ctx.waitUntil(updateUtilityStatus(interaction, env).catch(error => console.error("Bot status update failed:", String(error?.message || error))));
   return Response.json({type: button ? 6 : 5});
+}
+
+// Private, requester-bound settings panels. Preferences reuse the state keys
+// consumed by the dispatcher and /toggle-ping; no new schema or tracking jobs.
+const SETTINGS_PREFIX = "trackersettings:";
+const SETTINGS_RARITIES = ["secret", "exclusive"];
+function settingsSnowflake(value) { return /^[1-9]\d{0,19}$/.test(String(value ?? "")); }
+function settingsOwner(interaction) { return String(interaction.member?.user?.id || interaction.user?.id || ""); }
+function settingsAdmin(interaction) {
+  try { return (BigInt(interaction.member?.permissions || "0") & 8n) === 8n; }
+  catch { return false; }
+}
+function settingsId(guild, owner, action) { return `${SETTINGS_PREFIX}${guild}:${owner}:${action}`; }
+function settingsPreferenceKey(guild, owner, field) {
+  if (field === "ping") return `toggle_ping:${guild}:${owner}`;
+  if (SETTINGS_RARITIES.includes(field)) return hatchNotificationPreferenceKey(guild, owner, field);
+  throw new Error("Unknown notification preference");
+}
+function settingsEnabled(field, row) {
+  if (!row || row.value == null) return true;
+  try { const value = JSON.parse(row.value); return field === "ping" ? Boolean(value) : value !== false; }
+  catch { return true; }
+}
+function settingsChannel(value) { return settingsSnowflake(value) ? `<#${value}>` : "Not configured"; }
+function settingsNav(guild, owner, admin, page) {
+  const buttons = [uiButton("Personal", settingsId(guild, owner, "personal"), {style:page === "personal" ? 1 : 2, disabled:page === "personal"})];
+  if (admin) buttons.push(uiButton("Administration", settingsId(guild, owner, "admin"), {style:page === "admin" ? 1 : 2, disabled:page === "admin"}));
+  buttons.push(uiButton("Refresh", settingsId(guild, owner, `refresh-${page}`)));
+  return uiRow(...buttons);
+}
+function settingsSelect(guild, owner, action, placeholder, current) {
+  const menu = {type:8, custom_id:settingsId(guild, owner, action), placeholder, channel_types:[0,5], min_values:1, max_values:1};
+  if (settingsSnowflake(current)) menu.default_values = [{id:String(current), type:"channel"}];
+  return {type:1, components:[menu]};
+}
+async function settingsPanel(interaction, env, page, notice = "") {
+  const guild = String(interaction.guild_id), owner = settingsOwner(interaction), admin = settingsAdmin(interaction);
+  if (page === "admin" && !admin) throw new Error("Administrator permission required");
+  const parts = [uiText(page === "admin" ? "## ⚙️ Server Settings" : "## ⚙️ Personal Settings")];
+  if (notice) parts.push(uiText(`-# ${notice}`));
+  parts.push(uiDivider());
+  if (page === "personal") {
+    const fields = ["secret", "exclusive", "ping"];
+    const keys = fields.map(field => settingsPreferenceKey(guild, owner, field));
+    const [prefs, linked] = await env.DB.batch([
+      env.DB.prepare("SELECT key, value FROM hatch_tracker_state WHERE key IN (?, ?, ?)").bind(...keys),
+      env.DB.prepare("SELECT username FROM hatch_guild_subscriptions WHERE guild_id = ? AND discord_id = ? ORDER BY linked_at ASC LIMIT 26").bind(guild, owner)
+    ]);
+    const labels = {secret:"Secret notifications", exclusive:"Exclusive notifications", ping:"Discord pings"};
+    parts.push(uiText("**Hatch notifications — this server**"));
+    for (let i=0;i<fields.length;i++) {
+      const field = fields[i], enabled = settingsEnabled(field, prefs.results?.find(row=>row.key===keys[i]));
+      parts.push(uiRow(uiButton(`${labels[field]}: ${enabled ? "ON" : "OFF"}`, settingsId(guild, owner, `set-${field}-${enabled ? 0 : 1}`), {style:enabled ? 3 : 4})));
+    }
+    const names = linked.results || [];
+    parts.push(uiDivider(), uiText("**Linked accounts**"), ...uiTextBlocks(names.length ? names.slice(0,25).map(row=>`• ${uiEscape(String(row.username || "Unknown").slice(0,40))}`).join("\n") + (names.length>25 ? "\n-# Use /my-accounts for the complete list." : "") : "No accounts linked in this server. Use `/link` to add one."));
+    parts.push(uiText("-# Changes apply only to your notifications here. Hatch history and tracking are unaffected. Pings are separate from notification visibility."));
+  } else {
+    const [hatch, cw] = await env.DB.batch([
+      env.DB.prepare("SELECT channel_id FROM hatch_guild_settings WHERE guild_id = ? LIMIT 1").bind(guild),
+      env.DB.prepare("SELECT clan_id, clan_name, report_channel_id, reporting_enabled FROM cw_guild_settings WHERE guild_id = ? LIMIT 1").bind(guild)
+    ]);
+    const h = hatch.results?.[0], c = cw.results?.[0];
+    parts.push(uiText(`**Hatching**\nNotification channel: ${settingsChannel(h?.channel_id)}`), settingsSelect(guild, owner, "hatch-channel", "Choose hatch notification channel", h?.channel_id), uiDivider());
+    if (c) {
+      const enabled = Number(c.reporting_enabled) === 1;
+      parts.push(uiText(`**Clan Wars & Rubies**\nClan: **${uiEscape(String(c.clan_name || c.clan_id || "Unknown").slice(0,100))}**\nReport channel: ${settingsChannel(c.report_channel_id)}\nHourly reports: **${enabled ? "Enabled" : "Disabled"}**`), settingsSelect(guild, owner, "cw-channel", "Choose Clan War report channel", c.report_channel_id), uiRow(uiButton(enabled ? "Disable hourly reports" : "Enable hourly reports", settingsId(guild, owner, `reports-${enabled ? 0 : 1}`), {style:enabled ? 4 : 3})), uiText("-# Reports automatically pause between wars. Clan and Rubies tracking are unchanged."));
+    } else parts.push(uiText("**Clan Wars & Rubies**\nNo clan configured. Use `/cw setup` to connect a clan and report channel."));
+    parts.push(uiDivider(), uiText("**Other administration**\n`/cw setup` — change tracked clan\n`/cw status` — detailed tracking status\n`/allow-alts` and `/disallow-alts` — manage alt permissions"));
+  }
+  parts.push(uiDivider(), settingsNav(guild, owner, admin, page));
+  return uiMessage([uiContainer(page === "admin" ? UI_COLORS.clanWars : UI_COLORS.hatching, parts)], {ephemeral:true});
+}
+async function settingsValidateChannel(interaction, env) {
+  const values = interaction.data?.values;
+  if (!Array.isArray(values) || values.length !== 1 || !settingsSnowflake(values[0]) || !env.DISCORD_BOT_TOKEN) throw new Error("Choose a valid notification channel.");
+  const id = String(values[0]);
+  const response = await fetch(`${DISCORD_API}/channels/${id}`, {headers:{Authorization:`Bot ${env.DISCORD_BOT_TOKEN}`}, signal:AbortSignal.timeout(10000)});
+  if (!response.ok) throw new Error("Cannot access that channel. Check bot permissions.");
+  const channel = await response.json();
+  if (String(channel.id) !== id || String(channel.guild_id) !== String(interaction.guild_id) || ![0,5].includes(Number(channel.type))) throw new Error("Choose a text or announcement channel in this server.");
+  return id;
+}
+async function settingsApply(interaction, env, action) {
+  const guild = String(interaction.guild_id), owner = settingsOwner(interaction), now = Math.floor(Date.now()/1000);
+  const personal = /^set-(secret|exclusive|ping)-([01])$/.exec(action);
+  if (personal) {
+    const [,field,value] = personal;
+    await env.DB.prepare(`INSERT INTO hatch_tracker_state (key,value,updated_at) VALUES (?,?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(settingsPreferenceKey(guild,owner,field),JSON.stringify(value === "1"),now).run();
+    return "Preference saved.";
+  }
+  if (!["hatch-channel","cw-channel","reports-0","reports-1"].includes(action)) return "";
+  if (!settingsAdmin(interaction)) throw new Error("Administrator permission required");
+  if (action === "hatch-channel") {
+    const channel = await settingsValidateChannel(interaction,env);
+    await env.DB.prepare(`INSERT INTO hatch_guild_settings (guild_id,channel_id,configured_by,configured_at) VALUES (?,?,?,?)
+      ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id,configured_by=excluded.configured_by,configured_at=excluded.configured_at`).bind(guild,channel,owner,now).run();
+    return "Hatch notification channel saved.";
+  }
+  const cw = await env.DB.prepare("SELECT clan_id FROM cw_guild_settings WHERE guild_id = ? LIMIT 1").bind(guild).first();
+  if (!cw) throw new Error("Run /cw setup first.");
+  let result;
+  if (action === "cw-channel") {
+    const channel = await settingsValidateChannel(interaction,env);
+    result = await env.DB.prepare("UPDATE cw_guild_settings SET report_channel_id=?,configured_by=?,configured_at=? WHERE guild_id=? AND clan_id=?").bind(channel,owner,now,guild,cw.clan_id).run();
+  } else if (action === "reports-1") {
+    // Same full-hour baseline as /cw start. Never replay previous hours.
+    result = await env.DB.prepare(`UPDATE cw_guild_settings SET last_report_hour=CASE WHEN reporting_enabled=0 THEN ? ELSE last_report_hour END, reporting_enabled=1 WHERE guild_id=? AND clan_id=?`).bind(Math.floor(now/3600),guild,cw.clan_id).run();
+  } else {
+    result = await env.DB.prepare("UPDATE cw_guild_settings SET reporting_enabled=0 WHERE guild_id=? AND clan_id=?").bind(guild,cw.clan_id).run();
+  }
+  if (!result.meta?.changes) throw new Error("Configuration changed; reopen /settings and try again.");
+  return "Server setting saved.";
+}
+function settingsPage(action) { return ["admin","refresh-admin","hatch-channel","cw-channel","reports-0","reports-1"].includes(action) ? "admin" : "personal"; }
+async function settingsUpdate(interaction, env, action) {
+  const page = settingsPage(action);
+  let payload;
+  try {
+    const notice = await settingsApply(interaction,env,action);
+    payload = await settingsPanel(interaction,env,page,notice);
+  } catch (error) {
+    console.error("Settings update failed:",String(error?.message || error));
+    payload = uiCard({color:UI_COLORS.error,title:"Settings unavailable",body:"Could not complete the request. Reopen `/settings` to check the saved preferences and try again."}, {ephemeral:true});
+  }
+  // Ephemerality was established on initial defer; editing must preserve it.
+  const app = interaction.application_id || env.DISCORD_APPLICATION_ID;
+  const response = await fetch(`${DISCORD_API}/webhooks/${app}/${interaction.token}/messages/@original`, {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+  if (!response.ok) throw new Error(`Settings response failed: HTTP ${response.status}`);
+}
+function handleSettingsInteraction(interaction, env, ctx) {
+  const guild = String(interaction.guild_id || ""), owner = settingsOwner(interaction), app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  const reject = () => uiReply({color:UI_COLORS.error,title:"Settings unavailable",body:"Open your own `/settings` panel in a server. Administrator controls require administrator permission."},{ephemeral:true});
+  if (!env.DB || !settingsSnowflake(guild) || !settingsSnowflake(owner) || !settingsSnowflake(app)) return reject();
+  let action = "personal";
+  const button = interaction.type === 3;
+  if (button) {
+    const match = /^trackersettings:([1-9]\d{0,19}):([1-9]\d{0,19}):(personal|admin|refresh-personal|refresh-admin|set-(?:secret|exclusive|ping)-[01]|hatch-channel|cw-channel|reports-[01])$/.exec(utilityButtonId(interaction));
+    if (!match || match[1] !== guild || match[2] !== owner || String(interaction.message?.author?.id || "") !== app) return reject();
+    action = match[3];
+    if (settingsPage(action) === "admin" && !settingsAdmin(interaction)) return reject();
+    const expectedType = ["hatch-channel","cw-channel"].includes(action) ? 8 : 2;
+    if (Number(interaction.data?.component_type) !== expectedType) return reject();
+  }
+  ctx.waitUntil(settingsUpdate(interaction,env,action).catch(error=>console.error("Settings response failed:",String(error?.message || error))));
+  return Response.json(button ? {type:6} : {type:5,data:{flags:64}});
 }
 
 const ALL_COMMANDS = [
