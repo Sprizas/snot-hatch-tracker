@@ -108,7 +108,8 @@ function formatMultiplier(value) {
 }
 
 function formatChance(value) {
-  const chance = Number(value);
+  // Pets Universe reports chance in percentage points, as in hatch commands.
+  const chance = Number(value) / 100;
   if (!Number.isFinite(chance) || chance <= 0) return null;
   const denominator = 1 / chance;
   if (denominator >= 1) return `1 in ${Math.round(denominator).toLocaleString("en-US")}`;
