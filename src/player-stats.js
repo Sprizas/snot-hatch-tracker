@@ -5,7 +5,7 @@ import boldFont from "@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf";
 
 
 // Card renderer: isolated scope preserves the original implementation.
-const { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng } = (() => {
+const { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng } = (() => {
 // Pets Universe player cards: SVG design, avatar loading and PNG rendering.
 // No D1 access.
 
@@ -173,9 +173,29 @@ async function loadPlayerAvatarDataUri(userId) {
   return "";
 }
 
+function buildCombinedCardSvg(model) {
+  const height = 190 + Math.ceil(model.metrics.length / 2) * 132 + 118;
+  const heading = trim(model.name || 'Discord user', 28);
+  const size = Math.min(50, Math.floor(840 / Math.max(1, heading.length * 0.6)));
+  const tiles = model.metrics.map((m,i) => tile(30+(i%2)*434, 190+Math.floor(i/2)*132, 412,120,
+    m.label, m.value === null ? '—' : compact(m.value), i<2,m.icon)).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="${height}" viewBox="0 0 900 ${height}">
+  <rect width="900" height="${height}" rx="28" fill="${C.bg}"/>
+  <g font-family="Inter, DejaVu Sans, sans-serif">
+  ${text(30,65,heading,size,C.light,700)}
+  ${text(30,111,'Combined account statistics',34,C.accent,600)}
+  ${text(30,155,`${model.included} / ${model.total} linked public profiles included`,28,C.muted,400)}
+  ${tiles}<path d="M30 ${height-105}H875" stroke="${C.line}" stroke-width="2"/>
+  ${text(30,height-72,'Uniques are summed counts, not distinct pet types.',24,C.muted,400)}
+  ${text(30,height-40,'Recorded secrets = bot history only.',24,C.muted,400)}
+  ${text(30,height-10,'— = unavailable / missing data',22,C.muted,400)}</g></svg>`;
+}
+async function renderCombinedCardPng(model) { return renderSvgPng(buildCombinedCardSvg(model)); }
 async function renderPlayerCardPng(data, page = "overview", avatarDataUri = "") {
   if (!PAGES.has(page)) throw new Error("Unknown player card page");
-  const svg = buildPlayerCardSvg(data, page, avatarDataUri);
+  return renderSvgPng(buildPlayerCardSvg(data, page, avatarDataUri));
+}
+async function renderSvgPng(svg) {
   await initializeRenderer();
   const renderer = new Resvg(svg, {
     fitTo: { mode: "width", value: 720 },
@@ -194,10 +214,10 @@ async function renderPlayerCardPng(data, page = "overview", avatarDataUri = "") 
     renderer.free();
   }
 }
-  return { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng };
+  return { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng };
 })();
 
-export { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng };
+export { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg };
 
 // Player statistics interactions.
 const API = "https://petsuniverse.org/api/public.php";
@@ -254,14 +274,14 @@ function parseButton(interaction) {
   return {owner, uid, page};
 }
 export function isPlayerStatsInteraction(interaction) {
-  return (interaction?.type === 2 && interaction.data?.name === PLAYER_STATS_COMMAND.name) ||
-    (interaction?.type === 3 && String(interaction.data?.custom_id || "").startsWith(PREFIX));
+  return (interaction?.type === 2 && [PLAYER_STATS_COMMAND.name, COMBINED_STATS_COMMAND.name].includes(interaction.data?.name)) ||
+    (interaction?.type === 3 && [PREFIX, COMBINED_PREFIX].some(prefix => String(interaction.data?.custom_id || "").startsWith(prefix)));
 }
 
-async function getApi(params) {
+async function getApi(params, signal = AbortSignal.timeout(10000)) {
   const url = new URL(API);
   url.search = new URLSearchParams(params).toString();
-  const response = await fetch(url, {headers: {Accept: "application/json"}, signal: AbortSignal.timeout(10000), cache: "no-store"});
+  const response = await fetch(url, {headers: {Accept: "application/json"}, signal, cache: "no-store"});
   if (response.status === 429) throw new PublicError("Pets Universe is rate limiting requests. Try again shortly.");
   if (response.status === 404 && params.r === "player") throw new PublicError("Player not found or their statistics are private.");
   if (!response.ok) throw new PublicError("Pets Universe is temporarily unavailable. Try again shortly.");
@@ -298,8 +318,8 @@ async function resolveTarget(interaction, env) {
   if (links.length > 1) throw new PublicError("That user has multiple linked Roblox accounts. Add the name option to select one.");
   return String(links[0].user_id);
 }
-async function getProfile(uid) {
-  const data = await getApi({r: "player", id: uid});
+async function getProfile(uid, signal) {
+  const data = await getApi({r: "player", id: uid}, signal);
   if (data?.player?.private) throw new PublicError("This player has enabled private statistics.");
   if (!data?.ok || !data.player || String(data.player.uid) !== uid || !data.player.stats || typeof data.player.stats !== "object" || Array.isArray(data.player.stats)) {
     throw new PublicError("Player not found or their statistics are unavailable.");
@@ -371,6 +391,7 @@ async function showProfile(interaction, env, buttonState = null) {
 }
 export function handlePlayerStatsInteraction(interaction, env, ctx) {
   // The merged entry point must verify Discord's signature before calling this.
+  if (interaction?.data?.name === COMBINED_STATS_COMMAND.name || String(interaction?.data?.custom_id || "").startsWith(COMBINED_PREFIX)) return handleCombinedStatsInteraction(interaction, env, ctx);
   if (interaction.type === 3) {
     const state = parseButton(interaction);
     // Acknowledge other users silently; never change someone else's card.
@@ -381,4 +402,149 @@ export function handlePlayerStatsInteraction(interaction, env, ctx) {
   if (!interaction.guild_id || !validId(userId(interaction))) return Response.json({type:4,data:errorMessage("Use this command inside a Discord server.")});
   ctx.waitUntil(showProfile(interaction,env).catch(e=>console.error("Player stats command failed:",String(e?.message||e))));
   return Response.json({type:5});
+}
+
+// Combined public game statistics for linked Roblox accounts. No scheduled
+// polling, database mutations or fabricated lifetime Secret hatch counts.
+export const COMBINED_STATS_COMMAND = {
+  name: "combinedstats",
+  description: "Combine public game statistics across a Discord user's linked Roblox accounts",
+  dm_permission: false,
+  options: [{type: 6, name: "user", description: "Linked Discord user (defaults to you)", required: false}]
+};
+const COMBINED_PREFIX = "combinedstats:";
+const COMBINED_MAX_ACCOUNTS = 20;
+const COMBINED_ACCOUNT_PAGE_SIZE = 5;
+const COMBINED_METRICS = [
+  ["Total RAP", "TotalRAP", "gem"],
+  ["Eggs opened", "TotalEggs", "egg"],
+  ["Uniques hatched", "UniqueHatched", "egg"],
+  ["Recorded secrets", null, "rank"],
+  ["Exotics hatched", "ExoticsHatched", "egg"],
+  ["Mythics hatched", "MythicsHatched", "egg"],
+  ["Exclusives hatched", "ExclusiveHatched", "egg"],
+  ["Personal Rubies", "TotalRubies", "ruby"],
+  ["Fishing catches", "ItemsFished", "more"],
+  ["Breakables", "TotalBreakables", "break"]
+];
+function combinedValue(value) {
+  const n = num(value);
+  return n !== null && n >= 0 ? n : null;
+}
+function sumCombined(entries, key) {
+  if (!entries.length) return null;
+  const vals = entries.map(e => combinedValue(e.profile.player.stats[key]));
+  if (vals.some(v => v === null)) return null;
+  const sum = vals.reduce((a,b) => a+b, 0);
+  return Number.isFinite(sum) ? sum : null;
+}
+async function loadCombinedModel(env, target, name) {
+  if (!env.DB) throw new PublicError("Linked account lookup is unavailable.");
+  const result = await env.DB.prepare("SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC").bind(target).all();
+  const links = [...new Map((result.results || []).filter(r => validId(r.user_id)).map(r => [String(r.user_id), r])).values()];
+  if (!links.length) throw new PublicError("That Discord user has no linked Roblox accounts. Use /link first.");
+  if (links.length > COMBINED_MAX_ACCOUNTS) throw new PublicError(`This user has more than ${COMBINED_MAX_ACCOUNTS} linked accounts. Combined requests are limited to ${COMBINED_MAX_ACCOUNTS} accounts to protect the player API; use /playerstats for individual profiles.`);
+  // Limit concurrency and total time; stop starting new requests after a 429.
+  const entries = links.map(link => ({link, profile: null}));
+  const deadline = AbortSignal.timeout(18000);
+  let cursor = 0, rateLimited = false;
+  async function worker() {
+    while (cursor < entries.length && !deadline.aborted && !rateLimited) {
+      const entry = entries[cursor++];
+      try { entry.profile = await getProfile(String(entry.link.user_id), deadline); }
+      catch (error) {
+        if (/rate limiting/i.test(String(error?.message))) rateLimited = true;
+      }
+    }
+  }
+  await Promise.all(Array.from({length: Math.min(3, entries.length)}, worker));
+  const included = entries.filter(e => e.profile);
+  if (!included.length) throw new PublicError(rateLimited ? "Pets Universe is rate limiting requests. Try again shortly." : "None of the linked public profiles could be retrieved. Private or unavailable profiles are excluded.");
+  // Only count recorded secrets for included public profiles. This is not a
+  // lifetime stat; the public profile fields do not establish that total.
+  let recordedSecrets = null;
+  try {
+    const ids = included.map(e => String(e.link.user_id));
+    const counts = await env.DB.prepare(`SELECT COUNT(*) AS count FROM hatches
+      WHERE user_id IN (SELECT value FROM json_each(?)) AND LOWER(TRIM(rarity)) = 'secret'`).bind(JSON.stringify(ids)).first();
+    recordedSecrets = combinedValue(counts?.count);
+  } catch (error) { console.warn("Combined recorded secrets unavailable:", String(error?.message || error)); }
+  const metrics = COMBINED_METRICS.map(([label,key,icon])=>({label,icon,value:key ? sumCombined(included,key) : recordedSecrets}));
+  return {name, entries, included:included.length, total:entries.length, metrics, rateLimited};
+}
+function combinedNav(owner,target,page,index,total) {
+  const id = (p,i) => `${COMBINED_PREFIX}${owner}:${target}:${p}:${i}`;
+  const nav = [row([button("Overview",id("overview",0),page === "overview" ? 1 : 2,page === "overview"),button("Accounts",id("accounts",0),page === "accounts" ? 1 : 2,page === "accounts"),button("Refresh",id(page,index),2)])];
+  if (page === "accounts" && total > COMBINED_ACCOUNT_PAGE_SIZE) {
+    const pages = Math.ceil(total/COMBINED_ACCOUNT_PAGE_SIZE);
+    // Use distinct custom IDs even when disabled at a boundary.
+    nav.push(row([button("Previous",id("accounts",Math.max(0,index-1)),2,index===0),button("Next",id("accounts",Math.min(pages-1,index+1)),2,index>=pages-1)]));
+  }
+  return nav;
+}
+// Disabled pagination IDs must not collide with the active Accounts or Refresh
+// button IDs. An action suffix keeps every component uniquely identifiable.
+function uniqueCombinedNav(owner,target,page,index,total) {
+  return combinedNav(owner,target,page,index,total).map((r,ri)=>({...r,components:r.components.map((b,bi)=>({...b,custom_id:`${b.custom_id}:${ri}${bi}`}))}));
+}
+function combinedText(model) {
+  return model.metrics.map(m=>`**${m.label}:** ${fmt(m.value)}`).join("\n");
+}
+function combinedNote(model) {
+  return `-# ${model.included}/${model.total} linked public profiles included. ${model.included < model.total ? "Excluded profiles are private, unavailable or not fetched; totals are partial. " : ""}${model.rateLimited ? "API rate limit reached. " : ""}Uniques are summed account counts, not distinct pet types. Recorded secrets use bot history, not lifetime totals. A missing metric is unavailable.`;
+}
+async function showCombinedProfile(interaction, env, state) {
+  const owner = userId(interaction);
+  const target = state?.target || String(interaction.data?.options?.find(o=>o.name === "user")?.value || owner);
+  let page = state?.page || "overview", index = state?.index || 0;
+  const resolved = interaction.data?.resolved?.users?.[target];
+  const own = interaction.member?.user || interaction.user;
+  const name = resolved?.global_name || resolved?.username || (target === owner ? own?.global_name || own?.username : null) || `Linked accounts`;
+  // Use the target mention only as a label; never ping it.
+  if (!validId(target)) { await editOriginal(interaction,env,errorMessage("Invalid Discord user.")); return; }
+  let model;
+  try { model = await loadCombinedModel(env,target,name); }
+  catch (error) {
+    if (!(error instanceof PublicError)) console.error("Combined stats failed:",String(error?.message || error));
+    await editOriginal(interaction,env,errorMessage(error instanceof PublicError ? error.message : "Unable to retrieve combined statistics. Try again shortly.", uniqueCombinedNav(owner,target,page,0,0)));
+    return;
+  }
+  index = Math.max(0, Math.min(index, Math.ceil(model.total/COMBINED_ACCOUNT_PAGE_SIZE)-1));
+  const nav = uniqueCombinedNav(owner,target,page,index,model.total);
+  const header = text(`## Combined Stats — <@${target}>`);
+  const divider = {type:14,divider:true,spacing:1};
+  if (page === "accounts") {
+    const start = index*COMBINED_ACCOUNT_PAGE_SIZE;
+    const entries = model.entries.slice(start,start+COMBINED_ACCOUNT_PAGE_SIZE).map((entry,i)=>{
+      const s = entry.profile?.player?.stats;
+      const label = clean(entry.profile?.player?.name || entry.link.username || "Linked account",40);
+      if (!s) return text(`**${start+i+1}. ${label}**\n-# Public profile unavailable — excluded`);
+      return text(`**${start+i+1}. ${label}**\nRAP: ${fmt(s.TotalRAP)} · Eggs: ${fmt(s.TotalEggs)}\nUniques: ${fmt(s.UniqueHatched)} · Exotics: ${fmt(s.ExoticsHatched)}\nMythics: ${fmt(s.MythicsHatched)} · Exclusives: ${fmt(s.ExclusiveHatched)}`);
+    });
+    await editOriginal(interaction,env,message([container([header,text(`Accounts ${start+1}–${Math.min(start+COMBINED_ACCOUNT_PAGE_SIZE,model.total)} of ${model.total}`),divider,...entries,divider,text(combinedNote(model)),...nav]) ]));
+    return;
+  }
+  try {
+    const png = await renderCombinedCardPng(model);
+    if (!(png instanceof Uint8Array) || !png.length || png.length > 8_000_000) throw new Error("Invalid combined image");
+    const description = model.metrics.map(m=>`${m.label}: ${fmt(m.value)}`).join("; ").slice(0,1024);
+    const payload = message([container([header,{type:12,items:[{media:{url:"attachment://player-card.png"},description}]},text(combinedNote(model)),...nav])],[{id:0,filename:"player-card.png",description}]);
+    await editOriginal(interaction,env,payload,png);
+  } catch (error) {
+    console.error("Combined card image failed:",String(error?.message || error));
+    await editOriginal(interaction,env,message([container([header,divider,text(combinedText(model)),text(combinedNote(model)),...nav])]));
+  }
+}
+function handleCombinedStatsInteraction(interaction, env, ctx) {
+  const owner = userId(interaction);
+  if (!interaction.guild_id || !validId(owner)) return Response.json({type:4,data:{...errorMessage("Use this command inside a Discord server."),flags:V2|64}});
+  let state = null;
+  if (interaction.type === 3) {
+    const match = /^combinedstats:([1-9]\d{0,19}):([1-9]\d{0,19}):(overview|accounts):([0-3]):[01][0-2]$/.exec(String(interaction.data?.custom_id || ""));
+    const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+    if (!match || match[1] !== owner || !app || String(interaction.message?.author?.id || "") !== app) return Response.json({type:6});
+    state = {target:match[2],page:match[3],index:Number(match[4])};
+  }
+  ctx.waitUntil(showCombinedProfile(interaction,env,state).catch(e=>console.error("Combined stats response failed:",String(e?.message || e))));
+  return Response.json({type:interaction.type === 3 ? 6 : 5});
 }
