@@ -623,12 +623,12 @@ const COMMAND_GUIDE = Object.freeze({
   "rarest-pull": ["Show up to 20 rarest recorded pulls for a selected linked Roblox account", "Choose a Discord user, linked Roblox account and amount (1–20). Browse recorded pulls ranked by tracker rarity rules, 5 per page."],
   "rare-leaderboard": ["Rank recorded Roblox accounts by their best hatch using tracker rarity rules", "Browse the bot-wide leaderboard, one best recorded hatch per Roblox account, 10 players per page. Not a global in-game leaderboard."],
   "hatch-stats": ["Show recorded hatch counts by rarity, best pull and 5 recent hatches", "Choose a Discord user and linked account. Shows recorded counts by rarity, best recorded hatch and up to 5 recent hatches, not lifetime game totals."],
-  "rank": ["Show a member’s current points rank in this server’s clan during an active war", "Show a member’s position by recorded Clan War points in this server’s configured clan."],
+  "rank": ["Show a member’s points rank during an active war in the configured clan server", "Show a member’s position by recorded Clan War points in the configured clan."],
   "hourly": ["Show a clan member’s recorded Clan War points gained over the last hour", "Show a member’s recorded points gain over the last hour of the active war, when enough history exists."],
   "stats": ["Show a clan member’s current war points, rank and hourly/daily gains", "Show recorded current-war points, clan rank, hourly and daily gains for a member."],
-  "hourlyrank": ["Rank this server’s clan members by recorded hourly Clan War points gains", "Rank members of the configured clan by recorded points gained over the last hour of the active war."],
+  "hourlyrank": ["Rank configured clan members by recorded hourly Clan War points gains", "Rank members of the configured clan by recorded points gained over the last hour of the active war."],
   "rubies": ["Show a clan member’s recorded Ruby contributions, rank and net gains", "Show a clan member’s recorded Ruby contribution total, rank, hourly, daily and today’s net changes. Not their personal Ruby balance."],
-  "rubiesrank": ["Rank members of this server’s clan by recorded Ruby contribution totals", "Rank all members of the configured clan by their recorded Ruby contribution totals, not personal balances."],
+  "rubiesrank": ["Rank configured clan members by recorded Ruby contribution totals", "Rank all members of the configured clan by their recorded Ruby contribution totals, not personal balances."],
   "rubiesstats": ["Show configured clan Ruby total, global/season ranks, member count and gains", "Show the configured clan’s recorded Ruby total, global and season ranks, member count, hourly, daily and today’s net changes."],
   "rubiesdonations": ["Rank clan members by net Ruby contribution increases since Vilnius midnight", "Rank clan members by today’s net changes in contribution totals. These are not verified individual donation transactions."],
   "daily": ["Show a clan member’s net Ruby contribution change since Vilnius midnight", "Show today’s net change in a member’s recorded clan Ruby contributions, not a transaction history."],
@@ -637,8 +637,8 @@ const COMMAND_GUIDE = Object.freeze({
   "allow-alts": ["Allow a Discord user to link multiple Roblox accounts in this server", "Grant a member permission to subscribe multiple Roblox accounts in this server."],
   "disallow-alts": ["Remove permission to link more accounts; existing subscriptions remain", "Revoke a member’s alt-linking permission here. Existing subscriptions remain active."],
   "test-hatch": ["Send a labeled sample hatch notification without saving a fake hatch", "Send a labeled test notification in the configured hatch channel, using existing ping preference when linked. Does not add to hatch history."],
-  "cw": ["Configure this server’s clan and manage automatic Clan War reports", "Manage this server’s clan and automatic reports."],
-  "cw setup": ["Select the clan and report channel for Clan Wars and Ruby tracking", "Link this server to a Pets Universe clan using its ID or URL and choose the report channel. Enables clan data collection; reports require `/cw start`."],
+  "cw": ["Link a clan in its Discord server and manage automatic Clan War reports", "Manage clan configuration and automatic reports in the clan’s Discord server."],
+  "cw setup": ["Link your clan to its Discord server and set the report channel", "Run this in your clan’s Discord server to link its Pets Universe clan using its ID or URL and choose the report channel. Enables clan data collection; reports require `/cw start`."],
   "cw start": ["Enable automatic hourly reports during active Clan Wars", "Enable hourly reports. They run only during active wars when valid history is available, and pause automatically between wars."],
   "cw end": ["Disable automatic hourly reports without stopping tracking or deleting history", "Disable automatic reports here. Clan War points still collect during active wars and Ruby tracking continues; history is preserved."],
   "cw status": ["Privately view clan setup, war schedule, report settings and collection status", "Privately view the configured clan, report channel, report setting, war schedule and latest recorded collection status."]
@@ -657,17 +657,17 @@ const OPTION_GUIDE = Object.freeze({
   "hatch-stats account": "Roblox username linked to the selected Discord user",
   "playerstats name": "Exact Roblox username of a public Pets Universe profile",
   "playerstats user": "Discord user with a linked Roblox account; add name to select an alt",
-  "cw setup clan": "Pets Universe clan ID or clan website URL to track in this server",
+  "cw setup clan": "Pets Universe clan ID or website URL for this clan’s Discord server",
   "cw setup channel": "Channel for automatic hourly Clan War reports",
-  "rank user": "Discord user with an account in this server’s configured clan",
+  "rank user": "Discord user with an account in the configured clan",
   "rank name": "Roblox username or display name in the configured clan; select an alt if needed",
-  "hourly user": "Discord user with an account in this server’s configured clan",
+  "hourly user": "Discord user with an account in the configured clan",
   "hourly name": "Roblox username or display name in the configured clan; select an alt if needed",
-  "stats user": "Discord user with an account in this server’s configured clan",
+  "stats user": "Discord user with an account in the configured clan",
   "stats name": "Roblox username or display name in the configured clan; select an alt if needed",
-  "rubies user": "Discord user with an account in this server’s configured clan",
+  "rubies user": "Discord user with an account in the configured clan",
   "rubies name": "Roblox username or display name in the configured clan; select an alt if needed",
-  "daily user": "Discord user with an account in this server’s configured clan",
+  "daily user": "Discord user with an account in the configured clan",
   "daily name": "Roblox username or display name in the configured clan; select an alt if needed"
 });
 function reviewedCommand(command, path = command.name) {
@@ -680,12 +680,12 @@ function helpDescription(path, fallback) {
   return COMMAND_GUIDE[path]?.[1] || fallback;
 }
 const HELP_REQUIREMENTS = Object.freeze({
-  home: "**Setup requirements**\nHatch notifications: an administrator runs `/setup`, then players use `/link`.\n**Clan Wars and Rubies:** an administrator must link a clan to this Discord server with `/cw setup`. Linking your Roblox account alone is not enough.\n`/playerstats` can show public personal game stats without clan setup.",
+  home: "**Setup requirements**\nHatch notifications: an administrator runs `/setup`, then players use `/link`.\n**Clan Wars and Rubies:** your clan must be linked to its own Discord server by an administrator using `/cw setup`. Use these commands in the clan’s configured Discord server. Linking your Roblox account alone is not enough.\n`/playerstats` can show public personal game stats without clan setup.",
   hatch: "**No clan setup required.** Subscriptions need `/setup` first. History commands use records saved by this bot, not every hatch in the game. Only Secret and Exclusive notifications are supported.",
-  cw: "**Clan setup required.** An administrator must link a clan to this server with `/cw setup`. `/link` alone does not configure a clan. Points commands work during active wars once valid collection data is available. For individual commands, select a linked Discord user or enter a name in the configured clan.",
-  rubies: "**Clan setup required.** An administrator must link a clan to this server with `/cw setup`. `/link` alone is not enough. These commands use clan Ruby totals and member contributions, not personal balances. They work between wars. Individual commands need a member of this server’s configured clan. Gains require historical data; today starts at 00:00 Europe/Vilnius. Use `/playerstats` for personal Rubies.",
+  cw: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone does not configure a clan. Points commands work during active wars once valid collection data is available. For individual commands, select a linked Discord user or enter a name in the configured clan.",
+  rubies: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone is not enough. These commands use clan Ruby totals and member contributions, not personal balances. They work between wars. Individual commands need a member of the configured clan. Gains require historical data; today starts at 00:00 Europe/Vilnius. Use `/playerstats` for personal Rubies.",
   players: "**No clan setup required.** Enter an exact Roblox username without linking, or choose a linked Discord user. Private profiles cannot be viewed; when a user has several linked accounts, also enter the desired username.",
-  admin: "**Administrators only.** `/setup` configures hatch notifications. `/cw setup` independently links the clan for Clan Wars and Rubies. Personal preferences are available to everyone through `/settings`."
+  admin: "**Administrators only.** `/setup` configures hatch notifications. Run `/cw setup` in the clan’s Discord server to link its Pets Universe clan for Clan Wars and Rubies. Personal preferences are available to everyone through `/settings`."
 });
 const HELP_PAGES = {
   home: { label: "Overview", color: UI_COLORS.hatching, commands: ["help", "botstatus", "settings"] },
