@@ -1474,6 +1474,39 @@ async function handleHatchesCommand(interaction, env) {
  * The account autocomplete then lists that member's globally linked
  * Roblox accounts from discord_links.
  */
+const ALL_HATCH_ACCOUNTS = "~all";
+function isAllHatchAccounts(value) {
+  const name = String(value || "").trim().toLowerCase();
+  return name === ALL_HATCH_ACCOUNTS || name === "all accounts";
+}
+
+// All account choices must come from the selected Discord user's link records.
+// A set of user IDs prevents duplicate link rows from double-counting a hatch.
+async function selectHatchAccounts(env, targetDiscordId, selectedUsername) {
+  const combined = isAllHatchAccounts(selectedUsername);
+  const result = await env.DB.prepare(`
+    SELECT user_id, username FROM discord_links
+    WHERE discord_id = ? ORDER BY username COLLATE NOCASE ASC, user_id ASC
+  `).bind(targetDiscordId).all();
+  const eligible = (result.results || []).filter(account =>
+    /^[1-9]\d{0,19}$/.test(String(account.user_id ?? "")) &&
+    (combined || String(account.username || "").toLowerCase() === selectedUsername.toLowerCase())
+  );
+  const byId = new Map();
+  for (const account of eligible) {
+    const id = String(account.user_id);
+    if (!byId.has(id)) byId.set(id, String(account.username || id));
+  }
+  if (!byId.size) return null;
+  // Preserve the single-account behavior; the special choice selects all IDs.
+  if (!combined && byId.size !== 1) throw new Error("This username matches multiple linked accounts. Relink the intended account or choose All accounts.");
+  const title = combined ? `All accounts (${byId.size})` : [...byId.values()][0];
+  return {combined, byId, ids: JSON.stringify([...byId.keys()]), title,
+    choice: combined ? ALL_HATCH_ACCOUNTS : title};
+}
+function hatchAccountName(selection, hatch) {
+  return selection.byId.get(String(hatch.user_id)) || hatch.username || "Unknown account";
+}
 async function handleRarestPullAutocomplete(interaction, env) {
   try {
     const options = interaction.data?.options || [];
@@ -1509,17 +1542,15 @@ async function handleRarestPullAutocomplete(interaction, env) {
       ORDER BY username COLLATE NOCASE ASC
     `).bind(targetDiscordId).all();
 
-    const accounts = result.results || [];
-
-    const choices = accounts
-      .filter(account =>
-        String(account.username || "").toLowerCase().includes(search)
-      )
-      .slice(0, 25)
-      .map(account => ({
-        name: String(account.username).slice(0, 100),
-        value: String(account.username).slice(0, 100)
-      }));
+    const accounts = [...new Map((result.results || [])
+      .filter(account => /^[A-Za-z0-9_]{1,40}$/.test(String(account.username || "")))
+      .map(account => [String(account.username).toLowerCase(), String(account.username)])).values()];
+    const showAll = accounts.length > 0 && ("all accounts".includes(search) || search === ALL_HATCH_ACCOUNTS);
+    const choices = [
+      ...(showAll ? [{name: "All accounts", value: ALL_HATCH_ACCOUNTS}] : []),
+      ...accounts.filter(username => username.toLowerCase().includes(search))
+        .slice(0, showAll ? 24 : 25).map(username => ({name: username, value: username}))
+    ];
 
     return json({
       type: 8,
@@ -1639,20 +1670,11 @@ async function handleRarestPullCommand(interaction, env, requestedPage = 0) {
   }
 
   try {
-    // Verify that the selected Roblox account belongs to the selected
-    // Discord user. This prevents arbitrary account queries.
-    const linkedAccount = await env.DB.prepare(`
-      SELECT user_id, username
-      FROM discord_links
-      WHERE discord_id = ?
-        AND username = ? COLLATE NOCASE
-      LIMIT 1
-    `).bind(targetDiscordId, selectedUsername).first();
-
-    if (!linkedAccount) {
-      return discordReply(
-        "That Roblox account is not linked to the selected Discord user."
-      );
+    const selection = await selectHatchAccounts(env, targetDiscordId, selectedUsername);
+    if (!selection) {
+      return discordReply(isAllHatchAccounts(selectedUsername)
+        ? "That Discord user has no linked Roblox accounts."
+        : "That Roblox account is not linked to the selected Discord user.");
     }
 
     // No LIMIT on purpose: every stored hatch is ranked, and `amount`
@@ -1668,25 +1690,18 @@ async function handleRarestPullCommand(interaction, env, requestedPage = 0) {
         h.raw_json,
         h.username,
         h.chance,
-        h.user_id,
-        l.username AS linked_username
+        h.user_id
       FROM hatches h
-      INNER JOIN discord_links l
-        ON l.user_id = h.user_id
-      WHERE l.discord_id = ?
-        AND h.user_id = ?
+      WHERE h.user_id IN (SELECT value FROM json_each(?))
         AND h.chance IS NOT NULL
         AND CAST(h.chance AS REAL) > 0
-    `).bind(
-      targetDiscordId,
-      String(linkedAccount.user_id)
-    ).all();
+    `).bind(selection.ids).all();
 
     const hatches = sortHatchesByRarity(result.results || []).slice(0, amount);
 
     if (!hatches.length) {
       return discordReply(
-        `No recorded hatches with a valid hatch probability were found for **${linkedAccount.username}**.`
+        `No recorded hatches with a valid hatch probability were found for **${hatchLabel(selection.title)}**.`
       );
     }
 
@@ -1713,20 +1728,20 @@ async function handleRarestPullCommand(interaction, env, requestedPage = 0) {
       if (raw.aura === true) extras.push("Aura");
       if (raw.dust != null && raw.dust !== false && raw.dust !== "") extras.push(`Dust: ${String(raw.dust)}`);
       const value = `**${chance}** · ${hatchLabel(rarity)} · ${hatchLabel(serial)}\n` +
-        `-# ${hatchLabel(egg)} · ${time}${extras.length ? ` · ${hatchLabel(extras.join(", "), 200)}` : ""}`;
+        `-# ${selection.combined ? hatchLabel(hatchAccountName(selection, hatch)) + " · " : ""}${hatchLabel(egg)} · ${time}${extras.length ? ` · ${hatchLabel(extras.join(", "), 200)}` : ""}`;
 
       return {name: `#${page.start + index + 1} — ${pet}`, value, inline: false};
     });
 
     return hatchFieldsReply({
-          title: `Rarest Pulls — ${linkedAccount.username}`,
+          title: `Rarest Pulls — ${selection.title}`,
           description:
-            `Showing ${page.start + 1}–${page.start + page.items.length} of ${hatches.length} requested pulls · tracker rarity rules`,
+            `${selection.combined ? `<@${targetDiscordId}> · ` : ""}Showing ${page.start + 1}–${page.start + page.items.length} of ${hatches.length} requested pulls · tracker rarity rules`,
           fields,
           footer: {
             text: `Page ${page.number + 1}/${page.totalPages} · SNOT Hatch Tracker`
           }
-        }, hatchPaginationRow(page, n => `hatchpage:p:${targetDiscordId}:${linkedAccount.username}:${amount}:${n}`));
+        }, hatchPaginationRow(page, n => `hatchpage:p:${targetDiscordId}:${selection.choice}:${amount}:${n}`));
   } catch (error) {
     console.error("Rarest pull command failed:", error.message);
 
@@ -1831,19 +1846,11 @@ async function handleHatchStatsCommand(interaction, env) {
   }
 
   try {
-    // Only allow stats for an account linked to the selected Discord user.
-    const account = await env.DB.prepare(`
-      SELECT user_id, username
-      FROM discord_links
-      WHERE discord_id = ?
-        AND username = ? COLLATE NOCASE
-      LIMIT 1
-    `).bind(targetDiscordId, selectedUsername).first();
-
-    if (!account) {
-      return discordReply(
-        "That Roblox account is not linked to the selected Discord user."
-      );
+    const selection = await selectHatchAccounts(env, targetDiscordId, selectedUsername);
+    if (!selection) {
+      return discordReply(isAllHatchAccounts(selectedUsername)
+        ? "That Discord user has no linked Roblox accounts."
+        : "That Roblox account is not linked to the selected Discord user.");
     }
 
     // Counts and the rarest hatch use every stored record (no LIMIT).
@@ -1857,8 +1864,8 @@ async function handleHatchStatsCommand(interaction, env) {
           SUM(CASE WHEN LOWER(TRIM(rarity)) = 'exotic' THEN 1 ELSE 0 END) AS exotics,
           SUM(CASE WHEN LOWER(TRIM(rarity)) = 'mythic' THEN 1 ELSE 0 END) AS mythics
         FROM hatches
-        WHERE user_id = ?
-      `).bind(account.user_id).first(),
+        WHERE user_id IN (SELECT value FROM json_each(?))
+      `).bind(selection.ids).first(),
 
       env.DB.prepare(`
         SELECT
@@ -1873,18 +1880,18 @@ async function handleHatchStatsCommand(interaction, env) {
           chance,
           hatched_at
         FROM hatches
-        WHERE user_id = ?
+        WHERE user_id IN (SELECT value FROM json_each(?))
           AND chance IS NOT NULL
           AND CAST(chance AS REAL) > 0
-      `).bind(account.user_id).all(),
+      `).bind(selection.ids).all(),
 
       env.DB.prepare(`
-        SELECT pet, pretty, source, rarity, chance, hatched_at
+        SELECT user_id, username, pet, pretty, source, rarity, chance, hatched_at
         FROM hatches
-        WHERE user_id = ?
+        WHERE user_id IN (SELECT value FROM json_each(?))
         ORDER BY hatched_at DESC
         LIMIT 5
-      `).bind(account.user_id).all()
+      `).bind(selection.ids).all()
     ]);
 
     const total = Number(counts?.total || 0);
@@ -1903,7 +1910,7 @@ async function handleHatchStatsCommand(interaction, env) {
     const recent = recentResult.results || [];
 
     if (total === 0) {
-      return discordReply(`No recorded hatches found for **${account.username}**.`);
+      return discordReply(`No recorded hatches found for **${hatchLabel(selection.title)}**.`);
     }
 
     const rarestPet = rarest
@@ -1916,12 +1923,12 @@ async function handleHatchStatsCommand(interaction, env) {
 
     const recentLines = recent.length ? recent.map((hatch, index) => {
       const at = Number(hatch.hatched_at);
-      return `**${index + 1}. ${hatchLabel(hatch.pretty || hatch.pet || "Unknown pet")}** · ${hatchLabel(hatch.source || "Unknown egg")} · ${at > 0 ? `<t:${at}:R>` : "Unknown time"}`;
+      return `**${index + 1}. ${hatchLabel(hatch.pretty || hatch.pet || "Unknown pet")}** · ${selection.combined ? hatchLabel(hatchAccountName(selection, hatch)) + " · " : ""}${hatchLabel(hatch.source || "Unknown egg")} · ${at > 0 ? `<t:${at}:R>` : "Unknown time"}`;
     }).join("\n") : "No recent hatches.";
     const parts = [
-      ...uiTextBlocks(`## Hatch Stats — ${hatchLabel(account.username)}\n# ${total.toLocaleString("en-US")} recorded hatches\n${breakdown}`),
+      ...uiTextBlocks(`## Hatch Stats — ${hatchLabel(selection.title)}${selection.combined ? `\n-# <@${targetDiscordId}> · Combined recorded history` : ""}\n# ${total.toLocaleString("en-US")} recorded hatches\n${breakdown}`),
       uiDivider(),
-      ...uiTextBlocks(`### Rarest recorded hatch\n**${hatchLabel(rarestPet, 350)}**\n${bestOdds}`),
+      ...uiTextBlocks(`### Rarest recorded hatch\n**${hatchLabel(rarestPet, 350)}**\n${bestOdds}${selection.combined && rarest ? `\n-# Account: ${hatchLabel(hatchAccountName(selection, rarest))}` : ""}`),
       uiDivider(),
       ...uiTextBlocks(`### Recent hatches\n${recentLines}`),
       ...uiTextBlocks("-# Based on recorded hatch history, not lifetime game totals.")
@@ -2084,7 +2091,7 @@ function parseHatchPageId(id) {
   if (typeof id !== "string" || id.length > 100) return null;
   let m = /^hatchpage:l:(\d{1,8})$/.exec(id);
   if (m) return {kind: "leaderboard", page: Number(m[1])};
-  m = /^hatchpage:p:([1-9]\d{0,19}):([A-Za-z0-9_]{1,40}):(\d{1,2}):(\d{1,8})$/.exec(id);
+  m = /^hatchpage:p:([1-9]\d{0,19}):(~all|[A-Za-z0-9_]{1,40}):(\d{1,2}):(\d{1,8})$/.exec(id);
   if (!m || Number(m[3]) < 1 || Number(m[3]) > 20) return null;
   return {kind: "pulls", user: m[1], username: m[2], amount: Number(m[3]), page: Number(m[4])};
 }
@@ -2245,7 +2252,7 @@ async function registerDiscordCommands(request, env) {
     },
     {
       name: "rarest-pull",
-      description: "Show the rarest recorded pulls for a selected Roblox account",
+      description: "Show rarest recorded pulls for one or all Roblox accounts linked to a Discord user",
       options: [
         {
           type: 6,
@@ -2256,7 +2263,7 @@ async function registerDiscordCommands(request, env) {
         {
           type: 3,
           name: "account",
-          description: "Roblox account linked to the selected Discord user",
+          description: "Choose a linked Roblox account or All accounts",
           required: true,
           autocomplete: true
         },
@@ -2276,7 +2283,7 @@ async function registerDiscordCommands(request, env) {
     },
     {
       name: "hatch-stats",
-      description: "Show hatch statistics for a Roblox account linked to a Discord user",
+      description: "Show recorded hatch statistics for one or all accounts linked to a Discord user",
       options: [
         {
           type: 6,
@@ -2287,7 +2294,7 @@ async function registerDiscordCommands(request, env) {
         {
           type: 3,
           name: "account",
-          description: "Roblox account linked to the selected Discord user",
+          description: "Choose a linked Roblox account or All accounts",
           required: true,
           autocomplete: true
         }
