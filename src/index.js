@@ -1,3 +1,5 @@
+import { UI_COLORS, uiEscape, uiTextBlocks, uiThumbnail, uiDivider, uiButton, uiRow, uiContainer, uiMessage, uiCard } from "./discord-ui.js";
+
 const CLAN_ID = "c1iikx0cgf14";
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const SNOT_GUILD_ID = "1562813113085071500";
@@ -257,11 +259,11 @@ async function handleDiscordInteraction(request, env, ctx) {
     });
   }
 
+  if (interaction.type === 3 && String(interaction.data?.custom_id || "").startsWith("testhatch:")) {
+    return handleTestHatchDetails(interaction, env);
+  }
   if (interaction.type !== 2) {
-    return json({
-      type: 4,
-      data: { content: "Unsupported interaction." }
-    });
+    return discordReply("Unsupported interaction.", true);
   }
 
   const command = interaction.data?.name;
@@ -559,7 +561,7 @@ async function editOriginalInteractionResponse(interaction, env, content) {
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content })
+      body: JSON.stringify(hatchReplyPayload(content, true))
     }
   );
 
@@ -1349,6 +1351,20 @@ async function handleAltPermissionCommand(interaction, env, enable) {
   }
 }
 
+async function resolveRecordedHatchAccount(env, username) {
+  const result = await env.DB.prepare(`
+    SELECT DISTINCT user_id, username COLLATE NOCASE AS username
+    FROM discord_links
+    WHERE username = ? COLLATE NOCASE
+    LIMIT 2
+  `).bind(username).all();
+  const rows = result.results || [];
+  if (rows.length === 1 && /^[1-9]\d{0,19}$/.test(String(rows[0].user_id))) {
+    return {user_id: String(rows[0].user_id), username: String(rows[0].username)};
+  }
+  return resolveRobloxAccount(env, username);
+}
+
 async function handleHatchesCommand(interaction, env) {
   const options = interaction.data?.options || [];
 
@@ -1410,7 +1426,9 @@ async function handleHatchesCommand(interaction, env) {
         return discordReply("Please enter a valid Roblox username.");
       }
 
-      const account = await resolveRobloxAccount(env, username);
+      // Prefer an unambiguous exact name already recorded in the tracker.
+      // Do not use this shortcut for /link or account ownership checks.
+      const account = await resolveRecordedHatchAccount(env, username);
 
       if (!account) {
         return discordReply(`Couldn't find the Roblox account **${username}**.`);
@@ -1461,18 +1479,12 @@ async function handleHatchesCommand(interaction, env) {
       };
     });
 
-    return json({
-      type: 4,
-      data: {
-        embeds: [{
+    return hatchFieldsReply({
           title,
           description: "Showing the 3 most recent recorded hatches.",
-          color: 0xF1C40F,
           fields,
           footer: { text: "SNOT Hatch Tracker" }
-        }]
-      }
-    });
+        });
   } catch (error) {
     console.error("Hatches command failed:", error.message);
     return discordReply(`Couldn't retrieve hatches: ${error.message}`);
@@ -1745,21 +1757,15 @@ async function handleRarestPullCommand(interaction, env) {
       };
     });
 
-    return json({
-      type: 4,
-      data: {
-        embeds: [{
+    return hatchFieldsReply({
           title: `Rarest Pulls — ${linkedAccount.username}`,
           description:
             `Showing ${hatches.length} of the rarest recorded hatches for **${linkedAccount.username}**, using the tracker-wide rarity ranking rules.`,
-          color: 0xF1C40F,
           fields,
           footer: {
             text: "SNOT Hatch Tracker"
           }
-        }]
-      }
-    });
+        });
   } catch (error) {
     console.error("Rarest pull command failed:", error.message);
 
@@ -1836,21 +1842,15 @@ async function handleHatchLeaderboardCommand(interaction, env) {
       };
     });
 
-    return json({
-      type: 4,
-      data: {
-        embeds: [{
+    return hatchFieldsReply({
           title: "Hatch Rarity Leaderboard",
           description:
             `Top ${rankedPlayers.length} players by their rarest recorded hatch. Ranking uses base odds and the tracker-wide special ranking rules.`,
-          color: 0xF1C40F,
           fields,
           footer: {
             text: `SNOT Hatch Tracker • ${bestByPlayer.size} players ranked`
           }
-        }]
-      }
-    });
+        });
   } catch (error) {
     console.error("Hatch leaderboard command failed:", error.message);
     return discordReply(`Couldn't load the hatch leaderboard: ${error.message}`);
@@ -1957,12 +1957,8 @@ async function handleHatchStatsCommand(interaction, env) {
         }).join("\n")
       : "No recent hatches.";
 
-    return json({
-      type: 4,
-      data: {
-        embeds: [{
+    return hatchFieldsReply({
           title: `Hatch Stats — ${account.username}`,
-          color: 0xF1C40F,
           fields: [
             {
               name: "Total Recorded Hatches",
@@ -1993,23 +1989,56 @@ async function handleHatchStatsCommand(interaction, env) {
           footer: {
             text: "SNOT Hatch Tracker"
           }
-        }]
-      }
-    });
+        });
   } catch (error) {
     console.error("Hatch stats command failed:", error.message);
     return discordReply(`Couldn't load hatch stats: ${error.message}`);
   }
 }
 
+function hatchReplyPayload(content, ephemeral = false) {
+  const body = String(content ?? "No data available.");
+  const cleanStart = body.replace(/^\*\*/, "");
+  let color = UI_COLORS.error;
+  let title = "Hatch Tracker";
+  if (/^(Tracker configured successfully|Test hatch sent successfully|Unsubscribed |Alt linking (enabled|disabled)|Hatch notifications will )/.test(cleanStart)) {
+    color = UI_COLORS.success;
+    title = "Success";
+  } else if (cleanStart.startsWith("Link results")) {
+    const count = /— (\d+) of (\d+) newly subscribed/.exec(body);
+    color = count && Number(count[1]) > 0 && count[1] === count[2] ? UI_COLORS.success : UI_COLORS.error;
+    title = "Account subscriptions";
+  } else if (cleanStart.startsWith("Your Roblox subscriptions")) {
+    color = UI_COLORS.hatching;
+    title = "My accounts";
+  }
+  return uiCard({color, title, body}, {ephemeral});
+}
+
 function discordReply(content, ephemeral = false) {
-  return json({
-    type: 4,
-    data: {
-      content,
-      ...(ephemeral ? { flags: 64 } : {})
+  return json({type: 4, data: hatchReplyPayload(content, ephemeral)});
+}
+
+function hatchFieldsReply(embed) {
+  const parts = uiTextBlocks(`## ${uiEscape(embed.title)}${embed.description ? `\n-# ${embed.description}` : ""}`);
+  if (embed.fields?.length) {
+    parts.push(uiDivider());
+    // Pack the entries into text blocks so even 20 pulls fit within 40 components.
+    const entries = embed.fields.map(field => `**${uiEscape(field.name)}**\n${field.value}`);
+    const batches = [];
+    let batch = "";
+    for (const entry of entries) {
+      if (batch && batch.length + entry.length + 2 > 2000) {
+        batches.push(...uiTextBlocks(batch));
+        batch = "";
+      }
+      batch += (batch ? "\n\n" : "") + entry;
     }
-  });
+    if (batch) batches.push(...uiTextBlocks(batch));
+    parts.push(...batches);
+  }
+  if (embed.footer?.text) parts.push(uiDivider(), ...uiTextBlocks(`-# ${uiEscape(embed.footer.text)}`));
+  return json({type: 4, data: uiMessage([uiContainer(UI_COLORS.hatching, parts)])});
 }
 
 async function registerDiscordCommands(request, env) {
@@ -2436,157 +2465,58 @@ function getHatchMutations(raw, hatch) {
   return mutations.length ? mutations.join(", ") : null;
 }
 
-async function sendHatchNotification(
-  env,
-  hatch,
-  discordId,
-  valueItems,
-  channelId,
-  guildId
-) {
-  if (!env.DISCORD_BOT_TOKEN) {
-    throw new Error("DISCORD_BOT_TOKEN is not configured.");
+// /test-hatch uses fixed sample statistics. The custom ID carries only the
+// sample's timestamp, original ping target, recorded username and sample RAP.
+// This avoids inserting fake hatches or delivery jobs into the database.
+function sampleHatchPayload(state, notify = false) {
+  const {expanded, at, discordId, username, rap} = state;
+  const ping = /^[1-9]\d{0,19}$/.test(discordId);
+  const player = ping ? `<@${discordId}>` : uiEscape(username);
+  const heading = `## 🎉 New Exclusive Hatch!\n-# TEST NOTIFICATION\n**Gravy Gobbler**\n**Player:** ${player}\n**Odds:** ${formatChance(5e-7)}`;
+  const parts = [uiThumbnail(heading, `${PUBLIC_BASE_URL}/api/pet-image?assetId=129570554740446`, "Gravy Gobbler")];
+  const id = `testhatch:${expanded ? "hide" : "show"}:${at}:${discordId}:${username}:${rap}`;
+  const hasButton = id.length <= 100 && /^[A-Za-z0-9_]{1,40}$/.test(username);
+  if (expanded || !hasButton) {
+    const details = [
+      `**Roblox:** ${uiEscape(username)}`, "**Rarity:** Exclusive", "**Serial:** #85",
+      "**Egg:** Harvest Egg", "**Luck:** 891x", "**Secret Luck:** 2x",
+      ...(rap !== "na" ? [`**Trading Value (RAP):** ${uiEscape(rap)}`] : []),
+      "**Total Eggs Opened:** 25,837,487", `**Hatched:** <t:${at}:F> (<t:${at}:R>)`
+    ];
+    parts.push(uiDivider(), ...uiTextBlocks(details.join("\n")));
   }
+  if (hasButton) parts.push(uiRow(uiButton(expanded ? "Hide details" : "Details", id)));
+  return uiMessage([uiContainer(UI_COLORS.hatching, parts)], {mentionUsers: notify && ping ? [discordId] : []});
+}
 
-  if (!channelId) {
-    throw new Error("Notification channel is not configured.");
+function handleTestHatchDetails(interaction, env) {
+  const id = String(interaction.data?.custom_id || "");
+  const match = /^testhatch:(show|hide):(\d{1,12}):(0|[1-9]\d{0,19}):([A-Za-z0-9_]{1,40}):(na|-?[0-9,]{1,30})$/.exec(id);
+  const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  if (!match || id.length > 100 || !interaction.guild_id || !app || String(interaction.message?.author?.id || "") !== app) {
+    return discordReply("These test hatch details are unavailable.", true);
   }
+  const [, action, at, discordId, username, rap] = match;
+  return json({type: 7, data: sampleHatchPayload({expanded: action === "show", at, discordId, username, rap})});
+}
 
-  const pingEnabled = discordId && guildId
-    ? await getPingPreference(env, guildId, discordId)
-    : false;
-
-  const shouldPing = Boolean(discordId) && Boolean(pingEnabled);
-
-  const raw = hatch.raw || {};
+async function sendHatchNotification(env, hatch, discordId, valueItems, channelId, guildId) {
+  if (!env.DISCORD_BOT_TOKEN) throw new Error("DISCORD_BOT_TOKEN is not configured.");
+  if (!channelId) throw new Error("Notification channel is not configured.");
+  const ping = Boolean(discordId && guildId && await getPingPreference(env, guildId, discordId));
   const valueItem = findPetValue(valueItems, hatch);
-  const fields = [];
-
-  if (hatch.rarity) {
-    fields.push({
-      name: "Rarity",
-      value: String(hatch.rarity),
-      inline: true
-    });
-  }
-
-  if (hatch.serial !== null && hatch.serial !== undefined) {
-    fields.push({
-      name: "Serial",
-      value: `#${hatch.serial}`,
-      inline: true
-    });
-  }
-
-  if (hatch.source) {
-    fields.push({
-      name: "Egg",
-      value: String(hatch.source),
-      inline: true
-    });
-  }
-
-  const luck = formatMultiplier(raw.luck);
-  if (luck) fields.push({ name: "Luck", value: luck, inline: true });
-
-  const secretLuck = formatMultiplier(raw.sluck);
-  if (secretLuck) {
-    fields.push({
-      name: "Secret Luck",
-      value: secretLuck,
-      inline: true
-    });
-  }
-
-  const chance = formatChance(raw.chance ?? hatch.chance);
-  if (chance) {
-    fields.push({
-      name: "Hatch Chance",
-      value: chance,
-      inline: true
-    });
-  }
-
-  if (valueItem) {
-    const rap = formatValue(valueItem.rap);
-
-    if (rap) {
-      fields.push({
-        name: "Trading Value (RAP)",
-        value: rap,
-        inline: true
-      });
-    }
-  }
-
-  const mutations = getHatchMutations(raw, hatch);
-
-  if (mutations) {
-    fields.push({
-      name: "Variant / Mutation",
-      value: mutations,
-      inline: false
-    });
-  }
-
-  const eggsOpened = Number(raw.opened);
-
-  if (Number.isFinite(eggsOpened) && eggsOpened > 0) {
-    fields.push({
-      name: raw.opened_label || "Eggs Opened",
-      value: eggsOpened.toLocaleString("en-US"),
-      inline: true
-    });
-  }
-
-  const assetId = raw.icon;
-
-  const imageUrl = assetId && /^\d+$/.test(String(assetId))
-    ? `${PUBLIC_BASE_URL}/api/pet-image?assetId=${encodeURIComponent(assetId)}`
-    : null;
-
-  const playerName = hatch.display_name || hatch.username || "Unknown player";
-  const mention = shouldPing ? `<@${discordId}>` : `**${playerName}**`;
-
-  const embed = {
-    title: `New Hatch: ${hatch.pretty || hatch.pet || "Unknown Pet"}`,
-    description: `**Player:** ${mention}\n**Roblox:** ${hatch.username || "Unknown"}`,
-    color: 0xF1C40F,
-    fields,
-    timestamp: new Date(Number(hatch.hatched_at) * 1000).toISOString(),
-    footer: { text: "SNOT Hatch Tracker" }
-  };
-
-  if (imageUrl) embed.image = { url: imageUrl };
-
-  const response = await fetch(
-    `https://discord.com/api/v10/channels/${channelId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        content: shouldPing
-          ? `<@${discordId}>`
-          : `New hatch by ${playerName}!`,
-        embeds: [embed],
-        allowed_mentions: shouldPing
-          ? { parse: [], users: [discordId] }
-          : { parse: [] }
-      })
-    }
-  );
-
-  if (!response.ok) {
-    const details = await response.text();
-
-    throw new Error(
-      `Discord notification failed (${response.status}): ${details.slice(0, 500)}`
-    );
-  }
-
+  const formattedRap = valueItem?.rap != null ? formatValue(valueItem.rap) : null;
+  const rap = formattedRap && /^-?[0-9,]{1,30}$/.test(formattedRap) ? formattedRap : "na";
+  const payload = sampleHatchPayload({
+    expanded: false, at: String(hatch.hatched_at), discordId: ping ? String(discordId) : "0",
+    username: String(hatch.username || "TestPlayer"), rap
+  }, true);
+  const response = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+    method: "POST",
+    headers: {Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json"},
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) throw new Error(`Discord notification failed (${response.status}): ${(await response.text()).slice(0, 500)}`);
   return true;
 }
 
