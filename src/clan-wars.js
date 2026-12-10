@@ -1,6 +1,30 @@
 // Clan Wars and Rubies: consolidated schedule, collector, settings, reports and commands.
 // Each original module keeps its private scope to avoid identifier collisions.
-// Database schema, command definitions, cron behavior and response formatting unchanged.
+// Database schema, command definitions and cron behavior unchanged.
+import { UI_COLORS, uiCard, uiReply } from "./discord-ui.js";
+
+// Keep the original command data and Markdown; present it in one shared V2 card.
+// A complete bold first line becomes the heading, never a partial name or label.
+function cwCard(content, color, defaultTitle, options = {}) {
+  const body = String(content ?? "").trim();
+  const [first, ...rest] = body.split("\n");
+  const heading = /^(.*?)\*\*(.+)\*\*$/.exec(first);
+  return uiCard({
+    color,
+    title: heading ? (heading[1] + heading[2]).trim() : defaultTitle,
+    body: heading ? rest.join("\n").trim() : body
+  }, options);
+}
+function settingsColor(content, subcommand) {
+  if (/^(Clan Wars command failed:|Unknown Clan Wars command\.|Run `\/cw setup` first\.|Clan Wars is not configured\.|The server configuration changed\.)/.test(content)) return UI_COLORS.error;
+  if (["setup", "start", "end"].includes(subcommand) &&
+      /^(\*\*)?(Clan Wars configured successfully|Hourly CW reports (already enabled|enabled|disabled|are already disabled))/.test(content)) return UI_COLORS.success;
+  return UI_COLORS.clanWars;
+}
+function statsColor(content, command) {
+  if (/^(⚠️|Clan Wars is not configured|Clan data is still being collected|⚔️|Today's Rubies leaderboard requires history|Unknown Clan Wars command)/.test(content)) return UI_COLORS.error;
+  return ["rank", "hourly", "stats", "hourlyrank"].includes(command) ? UI_COLORS.clanWars : UI_COLORS.rubies;
+}
 
 // --- cw-war-state.js ---
 const { parseCWWarBattle, classifyCWWar, refreshCWWarState, readCWWarState } = (() => {
@@ -491,7 +515,7 @@ function unixNow() { return Math.floor(Date.now() / 1000); }
 function hourNow() { return Math.floor(unixNow() / REPORT_INTERVAL); }
 function json(data) { return Response.json(data); }
 function reply(content) {
-  return json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } });
+  return uiReply({ color: UI_COLORS.error, title: "Clan Wars", body: content }, { ephemeral: true });
 }
 function isAdministrator(interaction) {
   try { return (BigInt(interaction.member?.permissions ?? "0") & 8n) === 8n; }
@@ -699,12 +723,12 @@ async function statusCW(env, guildId) {
     `**Configured:** ${relative(settings.configured_at)}`, `**Configured by:** <@${settings.configured_by}>`
   ].join("\n");
 }
-async function editOriginalResponse(interaction, env, content) {
+async function editOriginalResponse(interaction, env, content, subcommand) {
   const applicationId = interaction.application_id ?? env.DISCORD_APPLICATION_ID;
   const url = `${DISCORD_API}/webhooks/${applicationId}/${interaction.token}/messages/@original`;
   const response = await fetch(url, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: String(content).slice(0, 2000), allowed_mentions: { parse: [] } }),
+    body: JSON.stringify(cwCard(content, settingsColor(content, subcommand), "Clan Wars Configuration")),
     signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Discord response failed: HTTP ${response.status}`);
@@ -724,7 +748,7 @@ async function processCWCommand(interaction, env, subcommand) {
     console.error("CW settings command failed:", String(error?.message ?? error));
     content = `Clan Wars command failed: ${String(error?.message ?? error)}`;
   }
-  try { await editOriginalResponse(interaction, env, content); }
+  try { await editOriginalResponse(interaction, env, content, subcommand.name); }
   catch (error) { console.error("CW interaction response failed:", String(error?.message ?? error)); }
 }
 function handleCWCommand(interaction, env, ctx) {
@@ -887,14 +911,7 @@ function buildDescription(report) {
     `**Updated:** <t:${report.end_time}:R>`, "", report.history_available
       ? "Gains are based on recorded five-minute snapshots from this war."
       : "Collecting history. Hourly gains are not available yet."].join("\n");
-  let description = header + "\n", included = 0;
-  for (const line of lines) {
-    if (description.length + line.length + footer.length + 100 > 4096) break;
-    description += line + "\n";
-    included++;
-  }
-  if (included < lines.length) description += `\n${lines.length - included} additional members not displayed.\n`;
-  return description + footer;
+  return header + "\n" + lines.join("\n") + "\n" + footer;
 }
 function createNonce(guildId, reportHour) {
   return `cw${BigInt(guildId).toString(36)}-${Number(reportHour).toString(36)}`;
@@ -905,13 +922,13 @@ async function sendReport(env, settings, report) {
   const response = await fetch(`${DISCORD_API}/channels/${settings.report_channel_id}/messages`, {
     method: "POST",
     headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      nonce: createNonce(settings.guild_id, report.report_hour), enforce_nonce: true,
-      allowed_mentions: { parse: [] }, embeds: [{
-        title: `${name} — Hourly Clan Wars Report`, description: buildDescription(report),
-        color: 3447003, timestamp: new Date(report.end_time * 1000).toISOString(), footer: { text: "Clan Wars Tracker" }
-      }]
-    }), signal: AbortSignal.timeout(15000)
+    body: JSON.stringify(uiCard({
+      color: UI_COLORS.clanWars,
+      title: `${name} — Hourly Clan Wars Report`,
+      body: buildDescription(report),
+      footer: "Clan Wars Tracker"
+    }, { nonce: createNonce(settings.guild_id, report.report_hour), enforceNonce: true })),
+    signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Discord HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
   return response.json();
@@ -1281,9 +1298,8 @@ function updatedFooter(data, showLegacy = true) {
   if (data.unidentified_members) footer += `\n*${data.unidentified_members} unidentified member(s) omitted from individual rankings.*`;
   return footer;
 }
-// Discord embeds allow a longer description than plain message content.
-// Keep all 25 clan members visible, including members without a baseline.
-const LEADERBOARD_DESCRIPTION_LIMIT = 4096;
+// Keep all clan members visible, including members without a baseline.
+// Shared V2 text blocks split long lists at line boundaries.
 
 function leaderboardName(member) {
   const name = String(member.display_name || member.username || member.user_id || "Unknown");
@@ -1300,25 +1316,10 @@ function leaderboard(heading, members, field, formatter, footer = "") {
   for (const member of missing) {
     rows.push(`• ${leaderboardName(member)} — Collecting data`);
   }
-  const prefix = heading + "\n\n";
   const emptyNote = sorted.length ? "" : "Data is still being collected.\n\n";
   const missingNote = missing.length ? `\n\n${missing.length} member(s) have insufficient history.` : "";
-  const suffix = missingNote + footer;
-  let body = emptyNote;
-  let included = 0;
-  for (const line of rows) {
-    // Reserve room for a count if a future, unusually large roster exceeds
-    // the embed limit. Normal clans do not need truncation or pagination.
-    if (prefix.length + body.length + line.length + 1 + suffix.length + 100 > LEADERBOARD_DESCRIPTION_LIMIT) break;
-    body += line + "\n";
-    included++;
-  }
-  const count = included < rows.length
-    ? `\nShowing ${included} of ${rows.length} members.\n` : "";
-  return { embeds: [{
-    description: prefix + body.trimEnd() + count + suffix,
-    color: field === "hourly_points" ? 3447003 : 10181046
-  }] };
+  return cwCard(heading + "\n\n" + emptyNote + rows.join("\n") + missingNote + footer,
+    field === "hourly_points" ? UI_COLORS.clanWars : UI_COLORS.rubies, "Clan Leaderboard");
 }
 
 async function processStatsCommand(interaction, env) {
@@ -1380,14 +1381,14 @@ async function processStatsCommand(interaction, env) {
 async function editOriginal(interaction, env, content) {
   const applicationId = interaction.application_id || env.DISCORD_APPLICATION_ID;
   const url = `${DISCORD_API}/webhooks/${applicationId}/${interaction.token}/messages/@original`;
+  const command = interaction.data.name;
+  const payload = content && typeof content === "object" && Array.isArray(content.components)
+    ? content
+    : cwCard(content, statsColor(String(content), command),
+      POINTS_COMMANDS.has(command) ? "Clan Wars" : "Rubies");
   const response = await fetch(url, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(content && typeof content === "object" && Array.isArray(content.embeds)
-        ? { content: "", embeds: content.embeds }
-        : { content: String(content).slice(0, 2000), embeds: [] }),
-      allowed_mentions: { parse: [] }
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Discord response failed: HTTP ${response.status}`);
@@ -1403,8 +1404,8 @@ async function executeCommand(interaction, env) {
   catch (error) { console.error("CW statistics response failed:", String(error?.message ?? error)); }
 }
 function handleCWStatsCommand(interaction, env, ctx) {
-  if (!interaction.guild_id) return Response.json({ type: 4, data: { content: "Use this command inside a Discord server.", flags: 64 } });
-  if (!env.DB) return Response.json({ type: 4, data: { content: "Database binding is missing.", flags: 64 } });
+  if (!interaction.guild_id) return uiReply({ color: UI_COLORS.error, title: "Command unavailable", body: "Use this command inside a Discord server." }, { ephemeral: true });
+  if (!env.DB) return uiReply({ color: UI_COLORS.error, title: "Command unavailable", body: "Database binding is missing." }, { ephemeral: true });
   ctx.waitUntil(executeCommand(interaction, env));
   return Response.json({ type: 5 });
 }
