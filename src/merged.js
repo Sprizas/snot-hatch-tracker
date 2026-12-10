@@ -7,7 +7,9 @@ import {
   runCWReports,
   CW_STATS_COMMANDS,
   CW_STATS_COMMAND_NAMES,
-  handleCWStatsCommand
+  handleCWStatsCommand,
+  isCWDetailsInteraction,
+  handleCWDetailsInteraction
 } from "./clan-wars.js";
 import {
   PLAYER_STATS_COMMAND,
@@ -735,8 +737,9 @@ async function routeDiscord(request, env, ctx) {
     (command === "cw" || CW_STATS_COMMAND_NAMES.has(command));
   const isPlayerCommand = isPlayerStatsInteraction(interaction);
   const isHatchDetails = isHatchDetailsInteraction(interaction);
+  const isCWDetails = isCWDetailsInteraction(interaction);
 
-  if (!isCWCommand && !isPlayerCommand && !isHatchDetails) {
+  if (!isCWCommand && !isPlayerCommand && !isHatchDetails && !isCWDetails) {
     return hatchTracker.fetch(request, env, ctx);
   }
 
@@ -744,6 +747,10 @@ async function routeDiscord(request, env, ctx) {
     return new Response("Invalid request signature.", {
       status: 401
     });
+  }
+
+  if (isCWDetails) {
+    return handleCWDetailsInteraction(interaction, env);
   }
 
   if (isHatchDetails) {
@@ -758,7 +765,7 @@ async function routeDiscord(request, env, ctx) {
     return handleCWCommand(interaction, env, ctx);
   }
 
-  return handleCWStatsCommand(interaction, env, ctx);
+  return handleCWStatsCommand(interaction, env, ctx, { detailsButtons: true });
 }
 
 async function runCWCycle(env) {
