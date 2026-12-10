@@ -1,13 +1,14 @@
 import hatchTracker from "./index.js";
 import { runHatchCollector } from "./hatch-collector.js";
-import { runCWCollector } from "./cw-collector.js";
-import { CW_COMMAND, handleCWCommand } from "./cw-settings.js";
-import { runCWReports } from "./cw-reports.js";
 import {
+  runCWCollector,
+  CW_COMMAND,
+  handleCWCommand,
+  runCWReports,
   CW_STATS_COMMANDS,
   CW_STATS_COMMAND_NAMES,
   handleCWStatsCommand
-} from "./cw-commands.js";
+} from "./clan-wars.js";
 import {
   PLAYER_STATS_COMMAND,
   isPlayerStatsInteraction,
