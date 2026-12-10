@@ -576,7 +576,7 @@ const HATCH_COMMANDS = [
     ]
   },
   {
-    name: "hatch-leaderboard",
+    name: "rare-leaderboard",
     description: "Rank players by their rarest recorded hatch"
   },
   {
