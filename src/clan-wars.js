@@ -1,19 +1,113 @@
 // Clan Wars and Rubies: consolidated schedule, collector, settings, reports and commands.
 // Each original module keeps its private scope to avoid identifier collisions.
 // Database schema, command definitions and cron behavior unchanged.
-import { UI_COLORS, uiCard, uiReply } from "./discord-ui.js";
+import { UI_COLORS, uiCard, uiReply, uiText, uiTextBlocks, uiDivider, uiButton, uiRow, uiContainer, uiMessage } from "./discord-ui.js";
 
-// Keep the original command data and Markdown; present it in one shared V2 card.
-// A complete bold first line becomes the heading, never a partial name or label.
+// Keep the full result, with a separate compact footer. No database changes.
+const ARCHIVE_NOTE = "Historical gains may use archived observations up to 10 minutes before the requested baseline.";
+const CW_DETAILS_PREFIX = "cwdetails:";
+const CW_DETAIL_NOTES = Object.freeze({
+  rank: "Ranks use recorded points of current clan members in the confirmed active war.",
+  hourly: "Hourly gain compares the latest recorded points with the last eligible observation at or before one hour earlier. Only the current war counts.",
+  stats: "Hourly and daily gains compare the latest recorded points with eligible observations at or before 1 hour and 24 hours earlier. Only the current war counts.",
+  hourlyrank: "Members are ranked by recorded hourly points gain in the current war. Members without a usable baseline are shown as Collecting data.",
+  rubies: "Hourly and daily changes use recorded clan-member Rubies totals at or before the 1-hour and 24-hour boundaries. Today starts at midnight in Europe/Vilnius. These are net changes, not verified individual donations.",
+  rubiesrank: "Members are ranked by their latest recorded clan-member Rubies totals. This is not a ranking of personal inventory Rubies.",
+  rubiesstats: "Hourly and daily changes compare the latest recorded clan Rubies total with observations at or before 1 hour and 24 hours earlier. Today starts at midnight in Europe/Vilnius.",
+  rubiesdonations: "Today's increase compares recorded member Rubies totals with the latest available baseline at or before midnight Europe/Vilnius. This is a net change, not a verified donation ledger.",
+  daily: "Today's Rubies increase is the net change since the baseline at or before midnight Europe/Vilnius, not a verified donation transaction."
+});
 function cwCard(content, color, defaultTitle, options = {}) {
-  const body = String(content ?? "").trim();
-  const [first, ...rest] = body.split("\n");
-  const heading = /^(.*?)\*\*(.+)\*\*$/.exec(first);
-  return uiCard({
-    color,
-    title: heading ? (heading[1] + heading[2]).trim() : defaultTitle,
-    body: heading ? rest.join("\n").trim() : body
-  }, options);
+  const lines = String(content ?? "").trim().split("\n");
+  const heading = /^(.*?)\*\*(.+)\*\*$/.exec(lines[0] || "");
+  const title = heading ? (heading[1] + heading[2]).trim() : defaultTitle;
+  if (heading) lines.shift();
+  const main = [], foot = [];
+  for (const line of lines) {
+    // Warnings stay visible, even when their historical explanation is hidden.
+    if (/^\*(?:Updated <t:|Historical gains may use archived|\d+ unidentified member\(s\)|War: |Based on balance changes, not verified donations\.)/.test(line) && line.endsWith("*")) {
+      foot.push("-# " + line.slice(1, -1));
+    } else if (line.startsWith("⚠️ Collection is delayed.")) {
+      foot.push(line);
+    } else main.push(line);
+  }
+  const sections = main.join("\n").trim().split(/\n{2,}/).filter(Boolean);
+  const parts = [];
+  if (defaultTitle === "Clan Wars Configuration" && sections.length > 1) {
+    parts.push(...uiTextBlocks([`## ${title}`, sections[0]].join("\n")));
+    for (const section of sections.slice(1)) parts.push(uiDivider(), ...uiTextBlocks(section));
+  } else {
+    parts.push(...uiTextBlocks([`## ${title}`, sections.join("\n\n")].filter(Boolean).join("\n")));
+  }
+  if (foot.length) parts.push(uiDivider(), ...uiTextBlocks(foot.join("\n")));
+  return uiMessage([uiContainer(color, parts)], options);
+}
+function cwDetailsId(action, command, archived) {
+  return `${CW_DETAILS_PREFIX}${action}:${command}:${archived ? 1 : 0}`;
+}
+function cwDetailsText(command, archived) {
+  return "**How these statistics are calculated**\n" + CW_DETAIL_NOTES[command] + (archived ? "\n\n" + ARCHIVE_NOTE : "");
+}
+function cwDetailsRow(action, command, archived) {
+  return uiRow(uiButton(action === "show" ? "Details" : "Hide details", cwDetailsId(action, command, archived)));
+}
+// Do not expose buttons until the main worker explicitly enables the route.
+// This also permits deploying this file independently of merged.js.
+function withCWDetails(payload, command) {
+  if (!Object.hasOwn(CW_DETAIL_NOTES, command) || payload.components?.length !== 1) return payload;
+  const card = payload.components[0];
+  if (card?.type !== 17 || card.accent_color === UI_COLORS.error || !Array.isArray(card.components)) return payload;
+  let archived = false;
+  const parts = [];
+  for (const component of card.components) {
+    if (component.type !== 10) { parts.push(component); continue; }
+    const lines = component.content.split("\n").filter(line => {
+      if (line === "-# " + ARCHIVE_NOTE) { archived = true; return false; }
+      return true;
+    });
+    if (lines.join("\n").trim()) parts.push(uiText(lines.join("\n")));
+  }
+  if (parts.at(-1)?.type === 14) parts.pop();
+  parts.push(cwDetailsRow("show", command, archived));
+  return uiMessage([uiContainer(card.accent_color, parts)]);
+}
+export function isCWDetailsInteraction(interaction) {
+  return interaction?.type === 3 && String(interaction.data?.custom_id || "").startsWith(CW_DETAILS_PREFIX);
+}
+// The entry point verifies Discord signatures. Only edit a public bot-authored
+// card with the clicked button as its final component. All original numbers
+// stay intact; no database read, network fetch, cache or extra ping is needed.
+export function handleCWDetailsInteraction(interaction, env) {
+  const id = String(interaction.data?.custom_id || "");
+  const match = /^cwdetails:(show|hide):([a-z]+):([01])$/.exec(id);
+  const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  const fail = () => uiReply({color: UI_COLORS.error, title: "Details unavailable", body: "Run the command again to view its details."}, {ephemeral: true});
+  if (!match || !Object.hasOwn(CW_DETAIL_NOTES, match[2]) || !interaction.guild_id || !app || String(interaction.message?.author?.id || "") !== app) return fail();
+  const [, action, command, legacy] = match;
+  const archived = legacy === "1";
+  const message = interaction.message;
+  if ((Number(message.flags) & 64) !== 0 || !Array.isArray(message.components) || message.components.length !== 1) return fail();
+  const card = message.components[0];
+  if (card?.type !== 17 || ![UI_COLORS.clanWars, UI_COLORS.rubies].includes(card.accent_color) || !Array.isArray(card.components)) return fail();
+  const row = card.components.at(-1);
+  if (row?.type !== 1 || row.components?.length !== 1 || row.components[0]?.type !== 2 || row.components[0]?.custom_id !== id) return fail();
+  try {
+    const parts = card.components.slice(0, -1).map(component => {
+      if (component.type === 10) return uiText(component.content);
+      if (component.type === 14) return uiDivider({divider: component.divider ?? true, spacing: component.spacing ?? 1});
+      throw new Error("Unexpected statistics component");
+    });
+    const details = cwDetailsText(command, archived);
+    if (action === "show") {
+      if (parts.some(c => c.type === 10 && c.content === details)) return fail();
+      parts.push(uiDivider(), uiText(details));
+    } else {
+      if (parts.at(-1)?.type !== 10 || parts.at(-1).content !== details || parts.at(-2)?.type !== 14) return fail();
+      parts.splice(-2);
+    }
+    parts.push(cwDetailsRow(action === "show" ? "hide" : "show", command, archived));
+    return Response.json({type: 7, data: uiMessage([uiContainer(card.accent_color, parts)])});
+  } catch { return fail(); }
 }
 function settingsColor(content, subcommand) {
   if (/^(Clan Wars command failed:|Unknown Clan Wars command\.|Run `\/cw setup` first\.|Clan Wars is not configured\.|The server configuration changed\.)/.test(content)) return UI_COLORS.error;
@@ -1294,7 +1388,7 @@ async function resolveMember(env, interaction, members) {
 function updatedFooter(data, showLegacy = true) {
   let footer = `\n\n*Updated <t:${data.updated_at}:R>*`;
   if (data.stale) footer += "\n⚠️ Collection is delayed. These are the last recorded values.";
-  if (showLegacy && data.uses_legacy) footer += "\n*Historical gains may use archived observations up to 10 minutes before the requested baseline.*";
+  if (showLegacy && data.uses_legacy) footer += `\n*${ARCHIVE_NOTE}*`;
   if (data.unidentified_members) footer += `\n*${data.unidentified_members} unidentified member(s) omitted from individual rankings.*`;
   return footer;
 }
@@ -1343,13 +1437,12 @@ async function processStatsCommand(interaction, env) {
   if (command === "rubiesrank") return leaderboard(`💎 **${clan} Rubies Leaderboard**`, data.members, "rubies", formatNumber, footer);
   if (command === "rubiesstats") return [
     `💎 **${clan} Rubies Statistics**`, "",
-    `💰 Clan Rubies: ${formatNumber(data.rubies)}`,
-    `🌍 Global Rank: ${formatRank(data.global_rank)}`,
-    `🏆 Season Rank: ${formatRank(data.season_rank)}`,
-    `👥 Members: ${formatNumber(data.member_count)}`,
-    `📈 Hourly increase: ${formatGain(data.hourly_rubies)}`,
-    `📅 Daily increase: ${formatGain(data.daily_rubies)}`,
-    `🌅 Today's increase: ${formatGain(data.today_rubies)}`, footer
+    `### ${formatNumber(data.rubies)} Rubies`,
+    `Global **${formatRank(data.global_rank)}** · Season **${formatRank(data.season_rank)}**`,
+    `Members: **${formatNumber(data.member_count)}**`, "",
+    `**Hourly:** ${formatGain(data.hourly_rubies)}`,
+    `**Daily:** ${formatGain(data.daily_rubies)}`,
+    `**Today:** ${formatGain(data.today_rubies)}`, footer
   ].join("\n");
   if (command === "rubiesdonations") {
     if (!data.today_available) return "Today's Rubies leaderboard requires history from midnight Europe/Vilnius." + footer;
@@ -1362,14 +1455,16 @@ async function processStatsCommand(interaction, env) {
     case "rank": return `🏆 **${name}** is ranked ${formatRank(member.points_rank)} in ${clan}.` + footer;
     case "hourly": return `📈 **${name} — Hourly CW Gain**\n\n⭐ Points: ${formatGain(member.hourly_points)}` + footer;
     case "stats": return [
-      `📊 **${clan} Member Stats: ${name}**`, "", `🏆 Rank: ${formatRank(member.points_rank)}`,
-      `⭐ Points: ${formatNumber(member.points)}`, `📈 Hourly gain: ${formatGain(member.hourly_points)}`,
-      `📅 Daily gain: ${formatGain(member.daily_points)}`, footer
+      `📊 **${clan} Member Stats: ${name}**`, "", `### ${formatNumber(member.points)} Points`,
+      `**Rank:** ${formatRank(member.points_rank)}`, "",
+      `**Hourly gain:** ${formatGain(member.hourly_points)}`,
+      `**Daily gain:** ${formatGain(member.daily_points)}`, footer
     ].join("\n");
     case "rubies": return [
-      `💎 **${name} — Rubies Stats**`, "", `🏆 Rubies Rank: ${formatRank(member.rubies_rank)}`,
-      `💰 Balance: ${formatNumber(member.rubies)}`, `📈 Hourly increase: ${formatGain(member.hourly_rubies)}`,
-      `📅 Daily increase: ${formatGain(member.daily_rubies)}`, `🌅 Today's increase: ${formatGain(member.today_rubies)}`, footer
+      `💎 **${name} — Rubies Stats**`, "", `### ${formatNumber(member.rubies)} Rubies`,
+      `**Rank:** ${formatRank(member.rubies_rank)}`, "",
+      `**Hourly:** ${formatGain(member.hourly_rubies)}`,
+      `**Daily:** ${formatGain(member.daily_rubies)}`, `**Today:** ${formatGain(member.today_rubies)}`, footer
     ].join("\n");
     case "daily": return [
       `📅 **${name} — Today's Rubies Increase**`, "", `💎 ${formatGain(member.today_rubies)} Rubies`,
@@ -1378,14 +1473,15 @@ async function processStatsCommand(interaction, env) {
     default: return "Unknown Clan Wars command.";
   }
 }
-async function editOriginal(interaction, env, content) {
+async function editOriginal(interaction, env, content, detailsButtons = false) {
   const applicationId = interaction.application_id || env.DISCORD_APPLICATION_ID;
   const url = `${DISCORD_API}/webhooks/${applicationId}/${interaction.token}/messages/@original`;
   const command = interaction.data.name;
-  const payload = content && typeof content === "object" && Array.isArray(content.components)
+  let payload = content && typeof content === "object" && Array.isArray(content.components)
     ? content
     : cwCard(content, statsColor(String(content), command),
       POINTS_COMMANDS.has(command) ? "Clan Wars" : "Rubies");
+  if (detailsButtons) payload = withCWDetails(payload, command);
   const response = await fetch(url, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -1393,20 +1489,20 @@ async function editOriginal(interaction, env, content) {
   });
   if (!response.ok) throw new Error(`Discord response failed: HTTP ${response.status}`);
 }
-async function executeCommand(interaction, env) {
+async function executeCommand(interaction, env, detailsButtons = false) {
   let content;
   try { content = await processStatsCommand(interaction, env); }
   catch (error) {
     console.error("CW statistics command failed:", String(error?.message ?? error));
     content = "⚠️ " + String(error?.message || "Command failed.");
   }
-  try { await editOriginal(interaction, env, content); }
+  try { await editOriginal(interaction, env, content, detailsButtons); }
   catch (error) { console.error("CW statistics response failed:", String(error?.message ?? error)); }
 }
-function handleCWStatsCommand(interaction, env, ctx) {
+function handleCWStatsCommand(interaction, env, ctx, { detailsButtons = false } = {}) {
   if (!interaction.guild_id) return uiReply({ color: UI_COLORS.error, title: "Command unavailable", body: "Use this command inside a Discord server." }, { ephemeral: true });
   if (!env.DB) return uiReply({ color: UI_COLORS.error, title: "Command unavailable", body: "Database binding is missing." }, { ephemeral: true });
-  ctx.waitUntil(executeCommand(interaction, env));
+  ctx.waitUntil(executeCommand(interaction, env, detailsButtons));
   return Response.json({ type: 5 });
 }
 
