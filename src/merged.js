@@ -1,7 +1,9 @@
 import hatchTracker from "./index.js";
+import { UI_COLORS, uiText, uiTextBlocks, uiDivider, uiButton, uiRow, uiContainer, uiMessage, uiCard, uiReply } from "./discord-ui.js";
 import { isHatchDetailsInteraction, handleHatchDetailsInteraction } from "./dispatcher.js";
 import {
   runCWCollector,
+  readCWWarState,
   CW_COMMAND,
   handleCWCommand,
   runCWReports,
@@ -600,11 +602,158 @@ const HATCH_COMMANDS = [
   }
 ];
 
+// Public help and status commands. Status is a read-only snapshot of recorded
+// tracking activity, not an external health probe or a guarantee of uptime.
+const UTILITY_COMMANDS = [
+  { name: "help", description: "Browse the bot's commands by category", dm_permission: false },
+  { name: "botstatus", description: "Check recorded tracking and notification activity", dm_permission: false }
+];
+const HELP_PAGES = {
+  home: { label: "Overview", color: UI_COLORS.hatching, commands: ["help", "botstatus"] },
+  hatch: { label: "Hatching", color: UI_COLORS.hatching, commands: ["link", "unlink", "my-accounts", "toggle-ping", "hatches", "rarest-pull", "rare-leaderboard", "hatch-stats"] },
+  cw: { label: "Clan Wars", color: UI_COLORS.clanWars, commands: ["rank", "hourly", "stats", "hourlyrank"] },
+  rubies: { label: "Rubies", color: UI_COLORS.rubies, commands: ["rubies", "rubiesrank", "rubiesstats", "rubiesdonations", "daily"] },
+  players: { label: "Players", color: UI_COLORS.hatching, commands: ["playerstats"] },
+  admin: { label: "Administration", color: UI_COLORS.clanWars, commands: ["setup", "allow-alts", "disallow-alts", "test-hatch", "cw"] }
+};
+const HELP_ORDER = Object.keys(HELP_PAGES);
+const STATUS_BUTTON = "trackerstatus:refresh";
+const HELP_PREFIX = "trackerhelp:";
+function utilityButtonId(interaction) { return String(interaction.data?.custom_id || ""); }
+function isUtilityInteraction(interaction) {
+  return (interaction?.type === 2 && UTILITY_COMMANDS.some(c => c.name === interaction.data?.name)) ||
+    (interaction?.type === 3 && (utilityButtonId(interaction).startsWith(HELP_PREFIX) || utilityButtonId(interaction) === STATUS_BUTTON));
+}
+function utilityHelp(page = "home") {
+  const category = Object.hasOwn(HELP_PAGES, page) ? HELP_PAGES[page] : HELP_PAGES.home;
+  const selected = Object.hasOwn(HELP_PAGES, page) ? page : "home";
+  const lines = category.commands.flatMap(name => {
+    const cmd = ALL_COMMANDS.find(c => c.name === name);
+    if (!cmd) return [];
+    if (name === "cw") return (cmd.options || []).map(sub => `**/cw ${sub.name}** — ${sub.description}`);
+    return [`**/${cmd.name}** — ${cmd.description}`];
+  });
+  const buttons = HELP_ORDER.map(key => uiButton(HELP_PAGES[key].label, HELP_PREFIX + key, {style: key === selected ? 1 : 2, disabled: key === selected}));
+  const parts = [uiText(`## 📖 SNOT Tracker — ${category.label}`)];
+  if (selected === "home") parts.push(uiText(`**${ALL_COMMANDS.length} commands**\nSelect a category below to explore the bot.`));
+  if (selected === "admin") parts.push(uiText("-# These commands require server administrator permissions."));
+  parts.push(uiDivider(), ...uiTextBlocks(lines.join("\n")), uiDivider(), uiRow(...buttons.slice(0, 3)), uiRow(...buttons.slice(3)));
+  return uiMessage([uiContainer(category.color, parts)]);
+}
+const STATUS_NOTIFY_FROM = 1796860800; // Same one-time cutoff as dispatcher.js.
+const STATUS_CW_MAX_AGE = 600;
+function statusTimestamp(value, now) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 && n <= now ? n : null;
+}
+function statusRelative(value, now) {
+  const t = statusTimestamp(value, now);
+  return t === null ? "Not recorded" : `<t:${t}:R>`;
+}
+function statusCount(value) { return Math.max(0, Number(value) || 0).toLocaleString("en-US"); }
+function statusJson(row) {
+  try { const v = JSON.parse(row?.value || "{}"); return v && typeof v === "object" ? v : {}; }
+  catch { return {}; }
+}
+function statusErrorPayload() {
+  return uiCard({color: UI_COLORS.error, title: "⚠️ Tracker status unavailable", body: "Could not read the recorded tracking state. Check Cloudflare logs if this continues.", rows: [uiRow(uiButton("Refresh", STATUS_BUTTON))]});
+}
+async function utilityStatus(env, guildId) {
+  if (!env.DB) return statusErrorPayload();
+  const now = Math.floor(Date.now() / 1000);
+  // Only aggregated account metrics are public. Delivery counts and CW
+  // configuration are scoped to this server; no usernames or error secrets.
+  const [accountsResult, rateResult, deliveriesResult, sentResult, settingsResult] = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS total, MAX(last_checked_at) AS latest_check,
+      SUM(CASE WHEN failures > 0 THEN 1 ELSE 0 END) AS failed,
+      SUM(CASE WHEN next_check_at <= ? THEN 1 ELSE 0 END) AS due
+      FROM hatch_account_queue`).bind(now),
+    env.DB.prepare("SELECT key, value, updated_at FROM hatch_tracker_state WHERE key IN ('adaptive_rate', 'roblox_lookup_cooldown')"),
+    env.DB.prepare(`SELECT COUNT(*) AS pending,
+      SUM(CASE WHEN d.attempts > 0 THEN 1 ELSE 0 END) AS retrying,
+      MIN(d.created_at) AS oldest_pending
+      FROM hatch_notification_deliveries d JOIN hatches h ON h.id = d.hatch_id
+      WHERE d.guild_id = ? AND d.status = 'pending' AND h.hatched_at >= ?`).bind(guildId, STATUS_NOTIFY_FROM),
+    env.DB.prepare(`SELECT MAX(sent_at) AS latest_sent FROM hatch_notification_deliveries
+      WHERE guild_id = ? AND status = 'sent'`).bind(guildId),
+    env.DB.prepare(`SELECT s.clan_id, s.reporting_enabled, s.last_report_hour,
+      c.last_points_collection_at, c.last_rubies_collection_at, c.last_error
+      FROM cw_guild_settings s LEFT JOIN cw_collection_state c ON c.clan_id = s.clan_id
+      WHERE s.guild_id = ? LIMIT 1`).bind(guildId)
+  ]);
+  const accounts = accountsResult.results?.[0] || {};
+  const rateRows = rateResult.results || [];
+  const rate = statusJson(rateRows.find(r => r.key === "adaptive_rate"));
+  const robloxRow = rateRows.find(r => r.key === "roblox_lookup_cooldown");
+  const robloxCooldown = Number(robloxRow?.value || 0);
+  const delivery = deliveriesResult.results?.[0] || {};
+  const sent = sentResult.results?.[0] || {};
+  const settings = settingsResult.results?.[0];
+  const war = settings ? await readCWWarState(env, now) : null;
+  const lastCheck = statusTimestamp(accounts.latest_check, now);
+  const total = Number(accounts.total || 0), failed = Number(accounts.failed || 0);
+  const pending = Number(delivery.pending || 0), retrying = Number(delivery.retrying || 0);
+  const oldest = statusTimestamp(delivery.oldest_pending, now);
+  const cooldown = Number(rate.cooldownUntil || 0);
+  const hatchRecent = lastCheck !== null && now - lastCheck <= 300;
+  const hatchLabel = cooldown > now ? "Rate limited" : !total ? "No accounts queued" : !hatchRecent ? "No recent successful check" : failed ? "Recent checks; some accounts failing" : "Recent successful checks";
+  const queueDelayed = retrying > 0 || (oldest !== null && now - oldest > 300);
+  const lastSent = statusTimestamp(sent.latest_sent, now);
+  const dispatcherLabel = queueDelayed ? "Delivery backlog / retries" : pending ? "Pending deliveries" : lastSent !== null ? "Queue clear; last delivery recorded" : "Queue clear; delivery not verified";
+  let rubyLabel = "Not configured here", cwLabel = "Not configured here", reportLabel = "Not configured here";
+  let warning = !hatchRecent || failed > 0 || cooldown > now || queueDelayed || robloxCooldown > now * 1000;
+  if (settings) {
+    const rubyAt = statusTimestamp(settings.last_rubies_collection_at, now);
+    const pointsAt = statusTimestamp(settings.last_points_collection_at, now);
+    const rubyFresh = rubyAt !== null && now - rubyAt <= STATUS_CW_MAX_AGE && !settings.last_error;
+    rubyLabel = rubyFresh ? "Recent collection" : settings.last_error ? "Collection error" : "No recent collection";
+    warning ||= !rubyFresh;
+    if (war?.active) {
+      const pointsFresh = pointsAt !== null && now - pointsAt <= STATUS_CW_MAX_AGE && pointsAt >= Number(war.start_at) && pointsAt < Number(war.end_at) && !settings.last_error;
+      cwLabel = pointsFresh ? "Active — recent collection" : "Active — waiting for valid points";
+      warning ||= !pointsFresh;
+    } else if (war?.phase === "unknown" || !war) { cwLabel = "Schedule unavailable"; warning = true; }
+    else cwLabel = "Inactive — tracking paused";
+    reportLabel = Number(settings.reporting_enabled) !== 1 ? "Disabled" : war?.active ? "Enabled during active war" : "Enabled — paused";
+  }
+  const parts = [uiText(`## ${warning ? "⚠️" : "🟢"} SNOT Tracker — Status`),
+    uiText(`**Hatch Collector:** ${hatchLabel}\nLast successful account check: ${statusRelative(lastCheck, now)}\nTracked accounts (all servers): **${statusCount(total)}**\nDue: ${statusCount(accounts.due)} · Failing: ${statusCount(failed)}${cooldown > now ? `\nHatch API retry: <t:${Math.floor(cooldown)}:R>` : ""}\nRoblox lookup cooldown: ${robloxCooldown > now * 1000 ? `<t:${Math.ceil(robloxCooldown / 1000)}:R>` : "None recorded"}`),
+    uiDivider(),
+    uiText(`**Notifications — this server**\n${dispatcherLabel}\nPending: **${statusCount(pending)}** · Retrying: ${statusCount(retrying)}\nLast sent: ${statusRelative(lastSent, now)}`),
+    uiDivider(),
+    uiText(`**Rubies:** ${rubyLabel}${settings ? `\nLast collection: ${statusRelative(settings.last_rubies_collection_at, now)}` : ""}\n**Clan Wars:** ${cwLabel}${settings ? `\nLast points collection: ${statusRelative(settings.last_points_collection_at, now)}` : ""}\n**Hourly reports:** ${reportLabel}${settings && Number(settings.last_report_hour) > 0 ? `\nLast reported hour: ${statusRelative(Number(settings.last_report_hour) * 3600, now)}` : ""}`),
+    uiDivider(), uiText(`-# Checked <t:${now}:R>. Recorded activity only; idle dispatcher uptime and live API availability are not verified.`), uiRow(uiButton("Refresh", STATUS_BUTTON))];
+  return uiMessage([uiContainer(warning ? UI_COLORS.error : UI_COLORS.success, parts)]);
+}
+async function updateUtilityStatus(interaction, env) {
+  let payload;
+  try { payload = await utilityStatus(env, String(interaction.guild_id)); }
+  catch (error) { console.error("Bot status lookup failed:", String(error?.message || error)); payload = statusErrorPayload(); }
+  const app = interaction.application_id || env.DISCORD_APPLICATION_ID;
+  const res = await fetch(`${DISCORD_API}/webhooks/${app}/${interaction.token}/messages/@original`, {method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)});
+  if (!res.ok) throw new Error(`Bot status response failed: HTTP ${res.status}`);
+}
+function handleUtilityInteraction(interaction, env, ctx) {
+  const invalid = () => uiReply({color: UI_COLORS.error, title: "Command unavailable", body: "Use this command inside a Discord server."}, {ephemeral: true});
+  if (!/^[1-9]\d{0,19}$/.test(String(interaction.guild_id || ""))) return invalid();
+  const button = interaction.type === 3;
+  if (button && String(interaction.message?.author?.id || "") !== String(interaction.application_id || env.DISCORD_APPLICATION_ID || "")) return invalid();
+  const id = utilityButtonId(interaction);
+  if ((!button && interaction.data?.name === "help") || (button && id.startsWith(HELP_PREFIX))) {
+    const page = button ? id.slice(HELP_PREFIX.length) : "home";
+    if (!Object.hasOwn(HELP_PAGES, page)) return uiReply({color: UI_COLORS.error, title: "Help unavailable", body: "Run /help to reopen the menu."}, {ephemeral: true});
+    return Response.json({type: button ? 7 : 4, data: utilityHelp(page)});
+  }
+  ctx.waitUntil(updateUtilityStatus(interaction, env).catch(error => console.error("Bot status update failed:", String(error?.message || error))));
+  return Response.json({type: button ? 6 : 5});
+}
+
 const ALL_COMMANDS = [
   ...HATCH_COMMANDS,
   CW_COMMAND,
   ...CW_STATS_COMMANDS,
-  PLAYER_STATS_COMMAND
+  PLAYER_STATS_COMMAND,
+  ...UTILITY_COMMANDS
 ];
 
 function hexToBytes(hex, expectedLength) {
@@ -738,8 +887,9 @@ async function routeDiscord(request, env, ctx) {
   const isPlayerCommand = isPlayerStatsInteraction(interaction);
   const isHatchDetails = isHatchDetailsInteraction(interaction);
   const isCWDetails = isCWDetailsInteraction(interaction);
+  const isUtility = isUtilityInteraction(interaction);
 
-  if (!isCWCommand && !isPlayerCommand && !isHatchDetails && !isCWDetails) {
+  if (!isCWCommand && !isPlayerCommand && !isHatchDetails && !isCWDetails && !isUtility) {
     return hatchTracker.fetch(request, env, ctx);
   }
 
@@ -747,6 +897,10 @@ async function routeDiscord(request, env, ctx) {
     return new Response("Invalid request signature.", {
       status: 401
     });
+  }
+
+  if (isUtility) {
+    return handleUtilityInteraction(interaction, env, ctx);
   }
 
   if (isCWDetails) {
