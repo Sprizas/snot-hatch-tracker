@@ -1,3 +1,5 @@
+import { UI_COLORS, uiEscape, uiTextBlocks, uiThumbnail, uiDivider, uiButton, uiRow, uiContainer, uiMessage } from "./discord-ui.js";
+
 const API_BASE = "https://petsuniverse.org/api/public.php";
 const PUBLIC_BASE_URL = "https://snot-hatch-tracker.sprizas15.workers.dev";
 
@@ -99,6 +101,7 @@ function findPetValue(items, hatch) {
 }
 
 function formatMultiplier(value) {
+  if (value == null || String(value).trim() === "") return null;
   const number = Number(value);
   if (!Number.isFinite(number)) return null;
   return `${Math.ceil(number).toLocaleString("en-US")}x`;
@@ -113,6 +116,7 @@ function formatChance(value) {
 }
 
 function formatValue(value) {
+  if (value == null || String(value).trim() === "") return null;
   const number = Number(value);
   if (!Number.isFinite(number)) return null;
   return Math.ceil(number).toLocaleString("en-US");
@@ -130,60 +134,140 @@ function getMutations(raw, hatch) {
   return mutations.length ? mutations.join(", ") : null;
 }
 
+// A compact public notification with a reversible Details button. The button
+// carries the original rounded RAP, not a new value fetched when it is clicked.
+const HATCH_DETAILS_PREFIX = "hatchdetails:";
+const DISCORD_API = "https://discord.com/api/v10";
+const snowflake = value => /^[1-9]\d{0,19}$/.test(String(value ?? ""));
+function label(value, max = 160) {
+  return uiEscape(Array.from(String(value ?? "")).slice(0, max).join(""));
+}
+function detailId(hatchId, expanded, shouldPing, rap) {
+  const id = String(hatchId ?? "");
+  if (!id || /[\u0000-\u001f\u007f]/.test(id)) return null;
+  const value = typeof rap === "string" && /^-?[0-9,]+$/.test(rap) && rap.length <= 30 ? rap : "na";
+  const result = `${HATCH_DETAILS_PREFIX}${expanded ? "hide" : "show"}:${shouldPing ? 1 : 0}:${value}:${id}`;
+  return result.length <= 100 ? result : null;
+}
+function parseDetailsId(value) {
+  const text = String(value ?? "");
+  if (text.length > 100) return null;
+  const match = /^hatchdetails:(show|hide):([01]):(na|-?[0-9,]{1,30}):([^\u0000-\u001f\u007f]+)$/.exec(text);
+  return match ? { expand: match[1] === "show", ping: match[2] === "1", rap: match[3] === "na" ? null : match[3], hatchId: match[4] } : null;
+}
+function hatchDetailsText(hatch, rap) {
+  const raw = hatch.raw || {};
+  const lines = [];
+  const field = (name, value) => {
+    if (value !== null && value !== undefined && String(value).trim()) lines.push(`**${label(name, 70)}:** ${label(value, 220)}`);
+  };
+  field("Roblox", hatch.username);
+  field("Rarity", hatch.rarity);
+  if (hatch.serial != null) field("Serial", `#${hatch.serial}`);
+  field("Egg", hatch.source);
+  field("Luck", formatMultiplier(raw.luck));
+  field("Secret Luck", formatMultiplier(raw.sluck));
+  field("Trading Value (RAP)", rap);
+  field("Variant / Mutation", getMutations(raw, hatch));
+  const opened = Number(raw.opened);
+  if (Number.isFinite(opened) && opened > 0) field(raw.opened_label || "Eggs Opened", opened.toLocaleString("en-US"));
+  const at = Number(hatch.hatched_at);
+  if (Number.isSafeInteger(at) && at > 0) lines.push(`**Hatched:** <t:${at}:F> (<t:${at}:R>)`);
+  return lines.length ? lines.join("\n") : "No additional details available.";
+}
+function buildHatchNotification(hatch, { hatchId, discordId, shouldPing = false, expanded = false, rap = null, notify = false } = {}) {
+  const raw = hatch.raw || {};
+  const pet = label(hatch.pretty || hatch.pet || "Unknown Pet", 180);
+  const rarity = hatch.rarity ? label(hatch.rarity, 40) : "";
+  const playerName = label(hatch.display_name || hatch.username || "Unknown");
+  shouldPing = Boolean(shouldPing && snowflake(discordId));
+  const player = shouldPing ? `<@${discordId}>` : playerName;
+  const chance = formatChance(raw.chance ?? hatch.chance);
+  const heading = `## 🎉 New${rarity ? ` ${rarity}` : ""} Hatch!`;
+  const summary = `${heading}\n**${pet}**\n**Player:** ${player}\n**Odds:** ${chance || "Unavailable"}`;
+  const assetId = raw.icon;
+  const image = assetId && /^\d+$/.test(String(assetId))
+    ? `${PUBLIC_BASE_URL}/api/pet-image?assetId=${encodeURIComponent(assetId)}` : null;
+  const parts = image ? [uiThumbnail(summary, image, String(hatch.pretty || hatch.pet || "Pet").slice(0, 1024))] : uiTextBlocks(summary);
+  const id = detailId(hatchId, expanded, shouldPing, rap);
+  // Very long provider IDs cannot fit Discord's 100-character custom ID limit.
+  // Show their complete details instead of silently losing information.
+  if (expanded || !id) parts.push(uiDivider(), ...uiTextBlocks(hatchDetailsText(hatch, rap)));
+  if (id) parts.push(uiRow(uiButton(expanded ? "Hide details" : "Details", id)));
+  return uiMessage([uiContainer(UI_COLORS.hatching, parts)], {
+    mentionUsers: notify && shouldPing ? [String(discordId)] : []
+  });
+}
+
 async function sendNotification(env, hatch, discordId, guildId, channelId, values) {
   if (!env.DISCORD_BOT_TOKEN) throw new Error("DISCORD_BOT_TOKEN is missing");
   if (!channelId) throw new Error("No notification channel is configured for this server");
-  const raw = hatch.raw || {};
   const valueItem = findPetValue(values, hatch);
-  const fields = [];
-  if (hatch.rarity) fields.push({name: "Rarity", value: String(hatch.rarity), inline: true});
-  if (hatch.serial != null) fields.push({name: "Serial", value: `#${hatch.serial}`, inline: true});
-  if (hatch.source) fields.push({name: "Egg", value: String(hatch.source), inline: true});
-  const luck = formatMultiplier(raw.luck);
-  if (luck) fields.push({name: "Luck", value: luck, inline: true});
-  const secretLuck = formatMultiplier(raw.sluck);
-  if (secretLuck) fields.push({name: "Secret Luck", value: secretLuck, inline: true});
-  const chance = formatChance(raw.chance ?? hatch.chance);
-  if (chance) fields.push({name: "Hatch Chance", value: chance, inline: true});
-  if (valueItem) {
-    const rap = formatValue(valueItem.rap);
-    if (rap) fields.push({name: "Trading Value (RAP)", value: rap, inline: true});
-  }
-  const mutations = getMutations(raw, hatch);
-  if (mutations) fields.push({name: "Variant / Mutation", value: mutations, inline: false});
-  const opened = Number(raw.opened);
-  if (Number.isFinite(opened) && opened > 0) {
-    fields.push({name: raw.opened_label || "Eggs Opened", value: opened.toLocaleString("en-US"), inline: true});
-  }
-  const assetId = raw.icon;
-  const imageUrl = assetId && /^\d+$/.test(String(assetId))
-    ? `${PUBLIC_BASE_URL}/api/pet-image?assetId=${encodeURIComponent(assetId)}` : null;
-  const playerName = hatch.display_name || hatch.username || "Unknown";
-  const pingEnabled = discordId ? await getPingPreference(env, guildId, discordId) : false;
-  const shouldPing = Boolean(discordId) && Boolean(pingEnabled);
-  const mention = shouldPing ? `<@${discordId}>` : `**${playerName}**`;
-  const embed = {
-    title: `New Hatch: ${hatch.pretty || hatch.pet || "Unknown Pet"}`,
-    description: `**Player:** ${mention}\n**Roblox:** ${hatch.username || "Unknown"}`,
-    color: 0xF1C40F,
-    fields,
-    timestamp: new Date(Number(hatch.hatched_at) * 1000).toISOString(),
-    footer: {text: "SNOT Hatch Tracker"}
-  };
-  if (imageUrl) embed.image = {url: imageUrl};
-  const response = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+  const rap = valueItem ? formatValue(valueItem.rap) : null;
+  const shouldPing = snowflake(discordId) && await getPingPreference(env, guildId, discordId);
+  const payload = buildHatchNotification(hatch, {
+    hatchId: hatch.id, discordId, shouldPing, rap, notify: true
+  });
+  const response = await fetch(`${DISCORD_API}/channels/${channelId}/messages`, {
     method: "POST",
     headers: {Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json"},
-    body: JSON.stringify({
-      content: shouldPing ? `<@${discordId}>` : `New hatch by ${playerName}!`,
-      embeds: [embed],
-      allowed_mentions: shouldPing ? {parse: [], users: [discordId]} : {parse: []}
-    })
+    body: JSON.stringify(payload)
   });
   if (!response.ok) {
     const details = await response.text();
     throw new Error(`Discord error ${response.status}: ${details.slice(0, 500)}`);
   }
+}
+
+// Export the interaction handler for the main worker. The main entry point
+// must verify Discord's signature before invoking it. Anyone in the channel
+// may expand or collapse a public notification. No new mention is allowed.
+export function isHatchDetailsInteraction(interaction) {
+  return interaction?.type === 3 && String(interaction.data?.custom_id || "").startsWith(HATCH_DETAILS_PREFIX);
+}
+async function updateHatchDetails(interaction, env, state) {
+  const row = await env.DB.prepare(`
+    SELECT d.payload_json, d.discord_id, h.hatched_at AS saved_hatched_at
+    FROM hatch_notification_deliveries d
+    INNER JOIN hatches h ON h.id = d.hatch_id
+    WHERE d.hatch_id = ? AND d.guild_id = ?
+    LIMIT 1
+  `).bind(state.hatchId, String(interaction.guild_id)).first();
+  if (!row) throw new Error("Recorded notification details are no longer available.");
+  const hatch = JSON.parse(row.payload_json);
+  hatch.hatched_at = Number(row.saved_hatched_at);
+  const payload = buildHatchNotification(hatch, {
+    hatchId: state.hatchId, discordId: row.discord_id, shouldPing: state.ping,
+    expanded: state.expand, rap: state.rap, notify: false
+  });
+  const app = interaction.application_id || env.DISCORD_APPLICATION_ID;
+  const response = await fetch(`${DISCORD_API}/webhooks/${app}/${interaction.token}/messages/@original`, {
+    method: "PATCH", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`Discord update HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
+}
+async function reportDetailsError(interaction, env, error) {
+  console.error("Hatch details update failed:", String(error?.message || error));
+  const app = interaction.application_id || env.DISCORD_APPLICATION_ID;
+  // Only transient failure notices are private; the actual details are public.
+  const payload = uiMessage([uiContainer(UI_COLORS.error, uiTextBlocks("Could not load hatch details. Please try again later."))], {ephemeral: true});
+  try {
+    const response = await fetch(`${DISCORD_API}/webhooks/${app}/${interaction.token}`, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) console.error("Hatch details error response rejected:", response.status);
+  } catch (failure) { console.error("Hatch details error response failed:", String(failure?.message || failure)); }
+}
+export function handleHatchDetailsInteraction(interaction, env, ctx) {
+  const state = parseDetailsId(interaction.data?.custom_id);
+  const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  if (!state || !snowflake(interaction.guild_id) || !env.DB || !snowflake(app) || String(interaction.message?.author?.id || "") !== app) {
+    return Response.json({type: 4, data: uiMessage([uiContainer(UI_COLORS.error, uiTextBlocks("These hatch details are unavailable."))], {ephemeral: true})});
+  }
+  ctx.waitUntil(updateHatchDetails(interaction, env, state).catch(error => reportDetailsError(interaction, env, error)));
+  return Response.json({type: 6});
 }
 
 // Discard only pending delivery jobs, never hatch history or sent records.
@@ -229,6 +313,7 @@ async function dispatchNotifications(env) {
       const hatchTime = Number(row.saved_hatched_at);
       if (!Number.isFinite(hatchTime) || hatchTime < NOTIFY_FROM) continue;
       hatch.hatched_at = hatchTime;
+      hatch.id = String(row.hatch_id);
       await sendNotification(env, hatch, String(row.discord_id), String(row.guild_id), String(row.channel_id), values);
       await env.DB.prepare(`
         UPDATE hatch_notification_deliveries
