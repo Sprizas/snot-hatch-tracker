@@ -262,6 +262,9 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (interaction.type === 3 && String(interaction.data?.custom_id || "").startsWith("testhatch:")) {
     return handleTestHatchDetails(interaction, env);
   }
+  if (interaction.type === 3 && String(interaction.data?.custom_id || "").startsWith("recenthatch:")) {
+    return handleRecentHatchDetails(interaction, env, ctx);
+  }
   if (interaction.type !== 2) {
     return discordReply("Unsupported interaction.", true);
   }
@@ -1275,14 +1278,15 @@ async function handleMyAccountsCommand(interaction, env) {
 
     const list = accounts.length
       ? accounts.map((account, index) =>
-          `${index + 1}. **${account.username}**`
+          `${index + 1}. **${hatchLabel(account.username)}**`
         ).join("\n")
       : "No Roblox accounts subscribed in this server.";
 
-    return discordReply(
-      `**Your Roblox subscriptions in this server**\n${list}\n\nAlt linking: ${permission ? "Enabled" : "Not enabled"}\n\nUse **/link accounts** to subscribe (separate several usernames with commas) and **/unlink username** to unsubscribe. Subscriptions in other servers are unaffected.`,
-      true
-    );
+    return json({type: 4, data: uiCard({
+      title: "My accounts",
+      body: `**${accounts.length} subscribed account${accounts.length === 1 ? "" : "s"}** · Alt linking: **${permission ? "Enabled" : "Not enabled"}**\n\n${list}`,
+      footer: "Use /link accounts or /unlink username. Changes apply only to this server."
+    }, {ephemeral: true})});
   } catch (error) {
     console.error("My accounts command failed:", error.message);
     return discordReply(`Couldn't load your accounts: ${error.message}`, true);
@@ -1392,8 +1396,8 @@ async function handleHatchesCommand(interaction, env) {
       }
 
       const result = await env.DB.prepare(`
-        SELECT h.pet, h.pretty, h.source, h.rarity, h.serial,
-          h.hatched_at, h.raw_json, h.username,
+        SELECT h.id, h.pet, h.pretty, h.source, h.rarity, h.serial,
+          h.chance, h.hatched_at, h.raw_json, h.username,
           s.username AS linked_username
         FROM hatches h
         INNER JOIN hatch_guild_subscriptions s
@@ -1420,7 +1424,7 @@ async function handleHatchesCommand(interaction, env) {
         return discordReply("No recorded hatches found for that user's subscribed accounts in this server.");
       }
 
-      title = `Latest Hatches — ${hatches[0].linked_username || "Discord User"}`;
+      title = "Latest Hatches — Subscribed accounts";
     } else {
       if (username.length > 40) {
         return discordReply("Please enter a valid Roblox username.");
@@ -1435,8 +1439,8 @@ async function handleHatchesCommand(interaction, env) {
       }
 
       const result = await env.DB.prepare(`
-        SELECT pet, pretty, source, rarity, serial,
-          hatched_at, raw_json, username
+        SELECT id, pet, pretty, source, rarity, serial,
+          chance, hatched_at, raw_json, username
         FROM hatches
         WHERE user_id = ?
         ORDER BY hatches.hatched_at DESC
@@ -1451,40 +1455,9 @@ async function handleHatchesCommand(interaction, env) {
       }
     }
 
-    const fields = hatches.map((hatch, index) => {
-      let raw = {};
-
-      try {
-        raw = JSON.parse(hatch.raw_json || "{}");
-      } catch {}
-
-      const pet = hatch.pretty || hatch.pet || "Unknown pet";
-      const egg = hatch.source || "Unknown egg";
-      const luck = formatMultiplier(raw.luck) || "Unknown";
-
-      const timestamp = Number(hatch.hatched_at);
-
-      const time = timestamp
-        ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
-        : "Unknown";
-
-      const player = discordId
-        ? `**Player:** ${hatch.linked_username || hatch.username || "Unknown"}\n`
-        : "";
-
-      return {
-        name: `#${index + 1} — ${pet}`,
-        value: `${player}**Egg:** ${egg}\n**Luck:** ${luck}\n**Time:** ${time}`,
-        inline: false
-      };
-    });
-
-    return hatchFieldsReply({
-          title,
-          description: "Showing the 3 most recent recorded hatches.",
-          fields,
-          footer: { text: "SNOT Hatch Tracker" }
-        });
+    const header = uiContainer(UI_COLORS.hatching, uiTextBlocks(`## ${hatchLabel(title)}\n-# ${hatches.length} most recent recorded hatch${hatches.length === 1 ? "" : "es"}`));
+    const cards = hatches.map((hatch, index) => recentHatchCard(hatch, index));
+    return json({type: 4, data: uiMessage([header, ...cards])});
   } catch (error) {
     console.error("Hatches command failed:", error.message);
     return discordReply(`Couldn't retrieve hatches: ${error.message}`);
@@ -1730,7 +1703,6 @@ async function handleRarestPullCommand(interaction, env) {
         ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
         : "Unknown";
 
-      const player = hatch.linked_username || hatch.username || "Unknown";
       const rarity = hatch.rarity || "Unknown";
       const serial = hatch.serial == null
         ? "Unknown"
@@ -1738,29 +1710,16 @@ async function handleRarestPullCommand(interaction, env) {
 
       const mutations = getHatchMutations(raw, hatch);
 
-      let value =
-        `**Player:** ${player}\n` +
-        `**Egg:** ${egg}\n` +
-        `**Chance:** ${chance}\n` +
-        `**Rarity:** ${rarity}\n` +
-        `**Serial:** ${serial}\n` +
-        `**Hatched:** ${time}`;
+      const value = `**${chance}** · ${hatchLabel(rarity)} · ${hatchLabel(serial)}\n` +
+        `-# ${hatchLabel(egg)} · ${time}${mutations ? ` · ${hatchLabel(mutations, 300)}` : ""}`;
 
-      if (mutations) {
-        value += `\n**Variant / Mutation:** ${mutations}`;
-      }
-
-      return {
-        name: `#${index + 1} — ${pet}`,
-        value,
-        inline: false
-      };
+      return {name: `#${index + 1} — ${pet}`, value, inline: false};
     });
 
     return hatchFieldsReply({
           title: `Rarest Pulls — ${linkedAccount.username}`,
           description:
-            `Showing ${hatches.length} of the rarest recorded hatches for **${linkedAccount.username}**, using the tracker-wide rarity ranking rules.`,
+            `${hatches.length} recorded pulls · ranked by tracker rarity rules`,
           fields,
           footer: {
             text: "SNOT Hatch Tracker"
@@ -1832,12 +1791,7 @@ async function handleRareLeaderboardCommand(interaction, env) {
 
       return {
         name: `#${index + 1} — ${player}`,
-        value:
-          `**Best hatch:** ${pet}\n` +
-          `**Egg:** ${hatch.source || "Unknown"}\n` +
-          `**Rarity:** ${hatch.rarity || "Unknown"}\n` +
-          `**Base odds:** ${chance}\n` +
-          `**Hatched:** ${time}`,
+        value: `**${hatchLabel(pet)}** · ${chance}\n-# ${hatchLabel(hatch.rarity || "Unknown")} · ${hatchLabel(hatch.source || "Unknown")} · ${time}`,
         inline: false
       };
     });
@@ -1845,7 +1799,7 @@ async function handleRareLeaderboardCommand(interaction, env) {
     return hatchFieldsReply({
           title: "Rare Leaderboard",
           description:
-            `Top ${rankedPlayers.length} players by their rarest recorded hatch. Ranking uses base odds and the tracker-wide special ranking rules.`,
+            `Top ${rankedPlayers.length} players · ranked by tracker rarity rules`,
           fields,
           footer: {
             text: `SNOT Hatch Tracker • ${bestByPlayer.size} players ranked`
@@ -1946,54 +1900,129 @@ async function handleHatchStatsCommand(interaction, env) {
       ? (formatChance(rarest.chance) || "Unknown")
       : "Unknown";
 
-    const recentText = recent.length
-      ? recent.map((hatch, index) => {
-          const pet = hatch.pretty || hatch.pet || "Unknown pet";
-          const source = hatch.source || "Unknown egg";
-          const time = Number(hatch.hatched_at)
-            ? `<t:${Number(hatch.hatched_at)}:R>`
-            : "Unknown time";
-          return `**${index + 1}. ${pet}** — ${source} · ${time}`;
-        }).join("\n")
-      : "No recent hatches.";
-
-    return hatchFieldsReply({
-          title: `Hatch Stats — ${account.username}`,
-          fields: [
-            {
-              name: "Total Recorded Hatches",
-              value: total.toLocaleString("en-US"),
-              inline: true
-            },
-            {
-              name: "Secret Hatches",
-              value: secrets.toLocaleString("en-US"),
-              inline: true
-            },
-            {
-              name: "Rarest Recorded Hatch",
-              value: rarestPet,
-              inline: false
-            },
-            {
-              name: "Best Base Odds",
-              value: bestOdds,
-              inline: true
-            },
-            {
-              name: "Recent Hatches",
-              value: recentText.slice(0, 1024),
-              inline: false
-            }
-          ],
-          footer: {
-            text: "SNOT Hatch Tracker"
-          }
-        });
+    const recentLines = recent.length ? recent.map((hatch, index) => {
+      const at = Number(hatch.hatched_at);
+      return `**${index + 1}. ${hatchLabel(hatch.pretty || hatch.pet || "Unknown pet")}** · ${hatchLabel(hatch.source || "Unknown egg")} · ${at > 0 ? `<t:${at}:R>` : "Unknown time"}`;
+    }).join("\n") : "No recent hatches.";
+    const parts = [
+      ...uiTextBlocks(`## Hatch Stats — ${hatchLabel(account.username)}\n# ${total.toLocaleString("en-US")} recorded hatches\n**Secret hatches:** ${secrets.toLocaleString("en-US")}`),
+      uiDivider(),
+      ...uiTextBlocks(`### Rarest recorded hatch\n**${hatchLabel(rarestPet, 350)}**\n${bestOdds}`),
+      uiDivider(),
+      ...uiTextBlocks(`### Recent hatches\n${recentLines}`),
+      ...uiTextBlocks("-# Based on recorded hatch history, not lifetime game totals.")
+    ];
+    return json({type: 4, data: uiMessage([uiContainer(UI_COLORS.hatching, parts)])});
   } catch (error) {
     console.error("Hatch stats command failed:", error.message);
     return discordReply(`Couldn't load hatch stats: ${error.message}`);
   }
+}
+
+
+function hatchLabel(value, max = 180) {
+  return uiEscape(Array.from(String(value ?? "")).slice(0, max).join(""));
+}
+function hatchRaw(hatch) {
+  try { const raw = JSON.parse(hatch.raw_json || "{}"); return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}; }
+  catch { return {}; }
+}
+function recentHatchId(action, index, id) {
+  const value = String(id ?? "");
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return null;
+  const customId = `recenthatch:${action}:${index}:${value}`;
+  return customId.length <= 100 ? customId : null;
+}
+function recentHatchExtra(hatch) {
+  const raw = hatchRaw(hatch);
+  const fields = [];
+  const field = (name, value) => {
+    if (value != null && String(value).trim()) fields.push(`**${hatchLabel(name, 70)}:** ${hatchLabel(value, 200)}`);
+  };
+  field("Egg", hatch.source || "Unknown");
+  field("Serial", hatch.serial == null ? null : `#${hatch.serial}`);
+  field("Luck", raw.luck == null ? "Unknown" : formatMultiplier(raw.luck) || "Unknown");
+  field("Secret luck", raw.sluck == null ? null : formatMultiplier(raw.sluck));
+  field("Variant / Mutation", getHatchMutations(raw, hatch));
+  const opened = Number(raw.opened);
+  if (Number.isFinite(opened) && opened > 0) field(raw.opened_label || "Eggs opened", opened.toLocaleString("en-US"));
+  const at = Number(hatch.hatched_at);
+  if (Number.isSafeInteger(at) && at > 0) fields.push(`**Hatched:** <t:${at}:f>`);
+  return fields.join("\n") || "No further details available.";
+}
+function recentHatchCard(hatch, index, expanded = false) {
+  const raw = hatchRaw(hatch);
+  const pet = hatchLabel(hatch.pretty || hatch.pet || "Unknown pet");
+  const username = hatchLabel(hatch.username || hatch.linked_username || "Unknown");
+  const at = Number(hatch.hatched_at);
+  const time = Number.isSafeInteger(at) && at > 0 ? `<t:${at}:R>` : "Unknown time";
+  const odds = formatChance(hatch.chance ?? raw.chance) || "Unknown odds";
+  const summary = `### #${index + 1} — ${pet}\n**${odds}** · ${hatchLabel(hatch.rarity || "Unknown")}\n-# ${username} · ${time}`;
+  const asset = String(raw.icon ?? "");
+  const parts = /^\d{1,20}$/.test(asset) ? [uiThumbnail(summary, `${PUBLIC_BASE_URL}/api/pet-image?assetId=${asset}`, String(hatch.pretty || hatch.pet || "Pet").slice(0, 180))] : uiTextBlocks(summary);
+  const id = recentHatchId(expanded ? "hide" : "show", index, hatch.id);
+  if (expanded || !id) parts.push(uiDivider(), ...uiTextBlocks(recentHatchExtra(hatch)));
+  if (id) parts.push(uiRow(uiButton(expanded ? "Hide details" : "Details", id)));
+  return uiContainer(UI_COLORS.hatching, parts);
+}
+// Discord returns generated numeric IDs and media metadata; strip these when
+// rebuilding a message. Accept only the component shapes this command emits.
+function cleanRecentComponent(component) {
+  switch (component?.type) {
+    case 17: return uiContainer(UI_COLORS.hatching, component.components.map(cleanRecentComponent));
+    case 10: return uiTextBlocks(component.content)[0];
+    case 9: return uiThumbnail(component.components.map(c => c.content).join("\n"), component.accessory.media.url, component.accessory.description || "");
+    case 14: return uiDivider({divider: component.divider !== false, spacing: component.spacing === 2 ? 2 : 1});
+    case 1: return uiRow(...component.components.map(cleanRecentComponent));
+    case 2: return uiButton(component.label, component.custom_id, {style: component.style, disabled: component.disabled});
+    default: throw new Error("Unexpected recent hatch component");
+  }
+}
+async function handleRecentHatchDetails(interaction, env, ctx) {
+  const id = String(interaction.data?.custom_id || "");
+  const match = /^recenthatch:(show|hide):([0-2]):([^\u0000-\u001f\u007f]+)$/.exec(id);
+  const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  const original = interaction.message?.components;
+  if (!match || id.length > 100 || !interaction.guild_id || !app || String(interaction.message?.author?.id || "") !== app || !Array.isArray(original) || original.length < 2 || original.length > 4) {
+    return discordReply("These hatch details are unavailable.", true);
+  }
+  const [, action, position, hatchId] = match;
+  const index = Number(position);
+  let cards;
+  try {
+    cards = original.map(cleanRecentComponent);
+    if (cards.some(c => c.type !== 17)) throw new Error("Invalid hatch layout");
+    const parts = cards[index + 1]?.components;
+    const button = parts?.at(-1)?.components?.[0];
+    if (button?.custom_id !== id || ![9,10].includes(parts[0]?.type)) throw new Error("Invalid hatch button");
+    if (action === "hide") {
+      cards[index + 1] = uiContainer(UI_COLORS.hatching, [parts[0], uiRow(uiButton("Details", recentHatchId("show", index, hatchId)))]);
+      return json({type: 7, data: uiMessage(cards)});
+    }
+  } catch (error) {
+    return discordReply("These hatch details are unavailable.", true);
+  }
+  if (!env.DB) return discordReply("Hatch details are temporarily unavailable.", true);
+  ctx.waitUntil((async () => {
+    try {
+      const hatch = await env.DB.prepare(`SELECT id, username, pet, pretty, rarity, serial, source, chance, hatched_at, raw_json FROM hatches WHERE id = ? LIMIT 1`).bind(hatchId).first();
+      if (!hatch) throw new Error("Recorded hatch not found");
+      cards[index + 1] = recentHatchCard(hatch, index, true);
+      const result = await fetch(`https://discord.com/api/v10/webhooks/${app}/${interaction.token}/messages/@original`, {
+        method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(uiMessage(cards)), signal: AbortSignal.timeout(15000)
+      });
+      if (!result.ok) throw new Error(`Discord rejected details: HTTP ${result.status}`);
+    } catch (error) {
+      console.error("Recent hatch details failed:", String(error?.message || error));
+      try {
+        const result = await fetch(`https://discord.com/api/v10/webhooks/${app}/${interaction.token}`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(hatchReplyPayload("Hatch details could not be loaded. Try again later.", true)), signal: AbortSignal.timeout(10000)
+        });
+        if (!result.ok) console.error("Hatch details error message rejected:", result.status);
+      } catch (failure) { console.error("Hatch details error message failed:", String(failure?.message || failure)); }
+    }
+  })());
+  return json({type: 6});
 }
 
 function hatchReplyPayload(content, ephemeral = false) {
