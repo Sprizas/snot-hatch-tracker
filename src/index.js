@@ -265,6 +265,9 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (interaction.type === 3 && String(interaction.data?.custom_id || "").startsWith("recenthatch:")) {
     return handleRecentHatchDetails(interaction, env, ctx);
   }
+  if (interaction.type === 3 && String(interaction.data?.custom_id || "").startsWith("hatchpage:")) {
+    return handleHatchPage(interaction, env, ctx);
+  }
   if (interaction.type !== 2) {
     return discordReply("Unsupported interaction.", true);
   }
@@ -1608,7 +1611,7 @@ function sortHatchesByRarity(hatches) {
   return [...hatches].sort(compareHatchesByRarity);
 }
 
-async function handleRarestPullCommand(interaction, env) {
+async function handleRarestPullCommand(interaction, env, requestedPage = 0) {
   const options = interaction.data?.options || [];
 
   const targetDiscordId = String(
@@ -1687,44 +1690,43 @@ async function handleRarestPullCommand(interaction, env) {
       );
     }
 
-    const fields = hatches.map((hatch, index) => {
+    const page = hatchPage(hatches, requestedPage, 5);
+    const fields = page.items.map((hatch, index) => {
       const pet = hatch.pretty || hatch.pet || "Unknown pet";
       const egg = hatch.source || "Unknown egg";
       const chance = formatChance(hatch.chance) || "Unknown";
 
-      let raw = {};
-
-      try {
-        raw = JSON.parse(hatch.raw_json || "{}");
-      } catch {}
-
+      const raw = hatchRaw(hatch);
       const timestamp = Number(hatch.hatched_at);
-      const time = timestamp
-        ? `<t:${timestamp}:R> · <t:${timestamp}:f>`
-        : "Unknown";
+      const time = Number.isSafeInteger(timestamp) && timestamp > 0
+        ? `<t:${timestamp}:R>`
+        : "Unknown time";
 
       const rarity = hatch.rarity || "Unknown";
       const serial = hatch.serial == null
         ? "Unknown"
         : `#${hatch.serial}`;
 
-      const mutations = getHatchMutations(raw, hatch);
-
+      // The variant is already present in the displayed pet name. Keep only
+      // independent mutation attributes here; never repeat the full name.
+      const extras = [];
+      if (raw.aura === true) extras.push("Aura");
+      if (raw.dust != null && raw.dust !== false && raw.dust !== "") extras.push(`Dust: ${String(raw.dust)}`);
       const value = `**${chance}** · ${hatchLabel(rarity)} · ${hatchLabel(serial)}\n` +
-        `-# ${hatchLabel(egg)} · ${time}${mutations ? ` · ${hatchLabel(mutations, 300)}` : ""}`;
+        `-# ${hatchLabel(egg)} · ${time}${extras.length ? ` · ${hatchLabel(extras.join(", "), 200)}` : ""}`;
 
-      return {name: `#${index + 1} — ${pet}`, value, inline: false};
+      return {name: `#${page.start + index + 1} — ${pet}`, value, inline: false};
     });
 
     return hatchFieldsReply({
           title: `Rarest Pulls — ${linkedAccount.username}`,
           description:
-            `${hatches.length} recorded pulls · ranked by tracker rarity rules`,
+            `Showing ${page.start + 1}–${page.start + page.items.length} of ${hatches.length} requested pulls · tracker rarity rules`,
           fields,
           footer: {
-            text: "SNOT Hatch Tracker"
+            text: `Page ${page.number + 1}/${page.totalPages} · SNOT Hatch Tracker`
           }
-        });
+        }, hatchPaginationRow(page, n => `hatchpage:p:${targetDiscordId}:${linkedAccount.username}:${amount}:${n}`));
   } catch (error) {
     console.error("Rarest pull command failed:", error.message);
 
@@ -1734,7 +1736,7 @@ async function handleRarestPullCommand(interaction, env) {
   }
 }
 
-async function handleRareLeaderboardCommand(interaction, env) {
+async function handleRareLeaderboardCommand(interaction, env, requestedPage = 0) {
   try {
     // No LIMIT on purpose: every stored hatch is considered.
     const result = await env.DB.prepare(`
@@ -1774,14 +1776,14 @@ async function handleRareLeaderboardCommand(interaction, env) {
     }
 
     const rankedPlayers = [...bestByPlayer.values()]
-      .sort(compareHatchesByRarity)
-      .slice(0, 10);
+      .sort(compareHatchesByRarity);
 
     if (!rankedPlayers.length) {
       return discordReply("There are no players with valid recorded hatch odds yet.");
     }
 
-    const fields = rankedPlayers.map((hatch, index) => {
+    const page = hatchPage(rankedPlayers, requestedPage, 10);
+    const fields = page.items.map((hatch, index) => {
       const player = hatch.username || hatch.display_name || "Unknown player";
       const pet = hatch.pretty || hatch.pet || "Unknown pet";
       const chance = formatChance(hatch.chance) || "Unknown";
@@ -1790,7 +1792,7 @@ async function handleRareLeaderboardCommand(interaction, env) {
         : "Unknown";
 
       return {
-        name: `#${index + 1} — ${player}`,
+        name: `#${page.start + index + 1} — ${player}`,
         value: `**${hatchLabel(pet)}** · ${chance}\n-# ${hatchLabel(hatch.rarity || "Unknown")} · ${hatchLabel(hatch.source || "Unknown")} · ${time}`,
         inline: false
       };
@@ -1799,12 +1801,12 @@ async function handleRareLeaderboardCommand(interaction, env) {
     return hatchFieldsReply({
           title: "Rare Leaderboard",
           description:
-            `Top ${rankedPlayers.length} players · ranked by tracker rarity rules`,
+            `Players ${page.start + 1}–${page.start + page.items.length} of ${rankedPlayers.length} · tracker rarity rules`,
           fields,
           footer: {
-            text: `SNOT Hatch Tracker • ${bestByPlayer.size} players ranked`
+            text: `Page ${page.number + 1}/${page.totalPages} · ${rankedPlayers.length} players ranked`
           }
-        });
+        }, hatchPaginationRow(page, n => `hatchpage:l:${n}`));
   } catch (error) {
     console.error("Rare leaderboard command failed:", error.message);
     return discordReply(`Couldn't load the rare leaderboard: ${error.message}`);
@@ -1850,7 +1852,10 @@ async function handleHatchStatsCommand(interaction, env) {
       env.DB.prepare(`
         SELECT
           COUNT(*) AS total,
-          SUM(CASE WHEN LOWER(rarity) = 'secret' THEN 1 ELSE 0 END) AS secrets
+          SUM(CASE WHEN LOWER(TRIM(rarity)) = 'secret' THEN 1 ELSE 0 END) AS secrets,
+          SUM(CASE WHEN LOWER(TRIM(rarity)) = 'exclusive' THEN 1 ELSE 0 END) AS exclusives,
+          SUM(CASE WHEN LOWER(TRIM(rarity)) = 'exotic' THEN 1 ELSE 0 END) AS exotics,
+          SUM(CASE WHEN LOWER(TRIM(rarity)) = 'mythic' THEN 1 ELSE 0 END) AS mythics
         FROM hatches
         WHERE user_id = ?
       `).bind(account.user_id).first(),
@@ -1884,6 +1889,15 @@ async function handleHatchStatsCommand(interaction, env) {
 
     const total = Number(counts?.total || 0);
     const secrets = Number(counts?.secrets || 0);
+    const exclusives = Number(counts?.exclusives || 0);
+    const exotics = Number(counts?.exotics || 0);
+    const mythics = Number(counts?.mythics || 0);
+    const other = Math.max(0, total - secrets - exclusives - exotics - mythics);
+    const breakdown = [
+      `**Secret:** ${secrets.toLocaleString("en-US")} · **Exclusive:** ${exclusives.toLocaleString("en-US")}`,
+      `**Exotic:** ${exotics.toLocaleString("en-US")} · **Mythic:** ${mythics.toLocaleString("en-US")}`,
+      ...(other ? [`**Other / unclassified:** ${other.toLocaleString("en-US")}`] : [])
+    ].join("\n");
     const allValidHatches = allHatches.results || [];
     const rarest = sortHatchesByRarity(allValidHatches)[0] || null;
     const recent = recentResult.results || [];
@@ -1905,7 +1919,7 @@ async function handleHatchStatsCommand(interaction, env) {
       return `**${index + 1}. ${hatchLabel(hatch.pretty || hatch.pet || "Unknown pet")}** · ${hatchLabel(hatch.source || "Unknown egg")} · ${at > 0 ? `<t:${at}:R>` : "Unknown time"}`;
     }).join("\n") : "No recent hatches.";
     const parts = [
-      ...uiTextBlocks(`## Hatch Stats — ${hatchLabel(account.username)}\n# ${total.toLocaleString("en-US")} recorded hatches\n**Secret hatches:** ${secrets.toLocaleString("en-US")}`),
+      ...uiTextBlocks(`## Hatch Stats — ${hatchLabel(account.username)}\n# ${total.toLocaleString("en-US")} recorded hatches\n${breakdown}`),
       uiDivider(),
       ...uiTextBlocks(`### Rarest recorded hatch\n**${hatchLabel(rarestPet, 350)}**\n${bestOdds}`),
       uiDivider(),
@@ -2048,7 +2062,69 @@ function discordReply(content, ephemeral = false) {
   return json({type: 4, data: hatchReplyPayload(content, ephemeral)});
 }
 
-function hatchFieldsReply(embed) {
+// Page buttons keep only query parameters, not copies of hatch records.
+// A click re-runs the original ranking and account authorization checks.
+function hatchPage(items, requestedPage, size) {
+  const totalPages = Math.max(1, Math.ceil(items.length / size));
+  const page = Number.isSafeInteger(requestedPage) ? Math.min(totalPages - 1, Math.max(0, requestedPage)) : 0;
+  const start = page * size;
+  return {number: page, totalPages, start, items: items.slice(start, start + size)};
+}
+function hatchPaginationRow(page, makeId) {
+  if (page.totalPages <= 1) return null;
+  const previous = makeId(Math.max(0, page.number - 1));
+  const next = makeId(Math.min(page.totalPages - 1, page.number + 1));
+  if ([previous, next].some(id => id.length > 100 || !parseHatchPageId(id))) return null;
+  return uiRow(
+    uiButton("Previous", previous, {disabled: page.number === 0}),
+    uiButton("Next", next, {disabled: page.number >= page.totalPages - 1})
+  );
+}
+function parseHatchPageId(id) {
+  if (typeof id !== "string" || id.length > 100) return null;
+  let m = /^hatchpage:l:(\d{1,8})$/.exec(id);
+  if (m) return {kind: "leaderboard", page: Number(m[1])};
+  m = /^hatchpage:p:([1-9]\d{0,19}):([A-Za-z0-9_]{1,40}):(\d{1,2}):(\d{1,8})$/.exec(id);
+  if (!m || Number(m[3]) < 1 || Number(m[3]) > 20) return null;
+  return {kind: "pulls", user: m[1], username: m[2], amount: Number(m[3]), page: Number(m[4])};
+}
+async function handleHatchPage(interaction, env, ctx) {
+  const id = String(interaction.data?.custom_id || "");
+  const state = parseHatchPageId(id);
+  const app = String(interaction.application_id || env.DISCORD_APPLICATION_ID || "");
+  const original = interaction.message?.components;
+  const actualButton = Array.isArray(original) && original.some(container => container.type === 17 &&
+    container.components?.some(row => row.type === 1 && row.components?.some(button => button.type === 2 && button.custom_id === id && !button.disabled)));
+  if (!state || !env.DB || !interaction.guild_id || !app || String(interaction.message?.author?.id || "") !== app || !actualButton) {
+    return discordReply("These ranking pages are unavailable.", true);
+  }
+  ctx.waitUntil((async () => {
+    try {
+      const result = state.kind === "leaderboard"
+        ? await handleRareLeaderboardCommand(interaction, env, state.page)
+        : await handleRarestPullCommand({...interaction, data: {options: [
+          {name: "user", value: state.user}, {name: "account", value: state.username}, {name: "amount", value: state.amount}
+        ]}}, env, state.page);
+      const payload = (await result.json()).data;
+      if (!payload || payload.components?.[0]?.accent_color !== UI_COLORS.hatching) throw new Error("Ranking data unavailable");
+      const response = await fetch(`https://discord.com/api/v10/webhooks/${app}/${interaction.token}/messages/@original`, {
+        method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)
+      });
+      if (!response.ok) throw new Error(`Discord rejected ranking page: HTTP ${response.status}`);
+    } catch (error) {
+      console.error("Ranking page update failed:", String(error?.message || error));
+      try {
+        const response = await fetch(`https://discord.com/api/v10/webhooks/${app}/${interaction.token}`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(hatchReplyPayload("Could not load this ranking page. Please try again.", true)), signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) console.error("Ranking page error response rejected:", response.status);
+      } catch (failure) { console.error("Ranking page error response failed:", String(failure?.message || failure)); }
+    }
+  })());
+  return json({type: 6});
+}
+
+function hatchFieldsReply(embed, pagination = null) {
   const parts = uiTextBlocks(`## ${uiEscape(embed.title)}${embed.description ? `\n-# ${embed.description}` : ""}`);
   if (embed.fields?.length) {
     parts.push(uiDivider());
@@ -2067,6 +2143,7 @@ function hatchFieldsReply(embed) {
     parts.push(...batches);
   }
   if (embed.footer?.text) parts.push(uiDivider(), ...uiTextBlocks(`-# ${uiEscape(embed.footer.text)}`));
+  if (pagination) parts.push(pagination);
   return json({type: 4, data: uiMessage([uiContainer(UI_COLORS.hatching, parts)])});
 }
 
