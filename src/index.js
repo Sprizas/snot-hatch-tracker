@@ -278,7 +278,7 @@ async function handleDiscordInteraction(request, env, ctx) {
   if (command === "hatches") return handleHatchesCommand(interaction, env);
   if (command === "toggle-ping") return handleTogglePingCommand(interaction, env);
   if (command === "rarest-pull") return handleRarestPullCommand(interaction, env);
-  if (command === "hatch-leaderboard") return handleHatchLeaderboardCommand(interaction, env);
+  if (command === "rare-leaderboard" || command === "hatch-leaderboard") return handleRareLeaderboardCommand(interaction, env);
   if (command === "hatch-stats") return handleHatchStatsCommand(interaction, env);
 
   return discordReply("Unknown command.");
@@ -1775,7 +1775,7 @@ async function handleRarestPullCommand(interaction, env) {
   }
 }
 
-async function handleHatchLeaderboardCommand(interaction, env) {
+async function handleRareLeaderboardCommand(interaction, env) {
   try {
     // No LIMIT on purpose: every stored hatch is considered.
     const result = await env.DB.prepare(`
@@ -1843,7 +1843,7 @@ async function handleHatchLeaderboardCommand(interaction, env) {
     });
 
     return hatchFieldsReply({
-          title: "Hatch Rarity Leaderboard",
+          title: "Rare Leaderboard",
           description:
             `Top ${rankedPlayers.length} players by their rarest recorded hatch. Ranking uses base odds and the tracker-wide special ranking rules.`,
           fields,
@@ -1852,8 +1852,8 @@ async function handleHatchLeaderboardCommand(interaction, env) {
           }
         });
   } catch (error) {
-    console.error("Hatch leaderboard command failed:", error.message);
-    return discordReply(`Couldn't load the hatch leaderboard: ${error.message}`);
+    console.error("Rare leaderboard command failed:", error.message);
+    return discordReply(`Couldn't load the rare leaderboard: ${error.message}`);
   }
 }
 
@@ -2165,7 +2165,7 @@ async function registerDiscordCommands(request, env) {
       ]
     },
     {
-      name: "hatch-leaderboard",
+      name: "rare-leaderboard",
       description: "Rank players by their rarest recorded hatch"
     },
     {
