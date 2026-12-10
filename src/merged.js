@@ -1,4 +1,5 @@
 import hatchTracker from "./index.js";
+import { isHatchDetailsInteraction, handleHatchDetailsInteraction } from "./dispatcher.js";
 import {
   runCWCollector,
   CW_COMMAND,
@@ -733,8 +734,9 @@ async function routeDiscord(request, env, ctx) {
     interaction?.type === 2 &&
     (command === "cw" || CW_STATS_COMMAND_NAMES.has(command));
   const isPlayerCommand = isPlayerStatsInteraction(interaction);
+  const isHatchDetails = isHatchDetailsInteraction(interaction);
 
-  if (!isCWCommand && !isPlayerCommand) {
+  if (!isCWCommand && !isPlayerCommand && !isHatchDetails) {
     return hatchTracker.fetch(request, env, ctx);
   }
 
@@ -742,6 +744,10 @@ async function routeDiscord(request, env, ctx) {
     return new Response("Invalid request signature.", {
       status: 401
     });
+  }
+
+  if (isHatchDetails) {
+    return handleHatchDetailsInteraction(interaction, env, ctx);
   }
 
   if (isPlayerCommand) {
