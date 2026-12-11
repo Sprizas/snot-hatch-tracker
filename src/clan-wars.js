@@ -1363,23 +1363,28 @@ function findMember(members, name) {
 }
 async function resolveMember(env, interaction, members) {
   const options = interaction.data?.options || [];
-  const selectedUserId = options.find(option => option.name === "user")?.value;
+  const explicitUserId = options.find(option => option.name === "user")?.value;
   const manualName = options.find(option => option.name === "name")?.value;
+  const ownDefault = !explicitUserId && !manualName;
+  const selectedUserId = explicitUserId || (ownDefault ? (interaction.member?.user?.id || interaction.user?.id) : null);
+  if (ownDefault && !selectedUserId) throw new Error("Could not identify your Discord account.");
   if (selectedUserId) {
-    const result = await env.DB.prepare(`SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC`)
+    const result = await env.DB.prepare(`SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC, user_id ASC`)
       .bind(String(selectedUserId)).all();
-    const linkedIds = new Set((result.results || []).map(account => String(account.user_id)));
-    const matches = members.filter(member => linkedIds.has(String(member.user_id)));
+    // Keep the database link order, not the clan leaderboard order.
+    const membersById = new Map(members.map(member => [String(member.user_id), member]));
+    const linkedIds = [...new Set((result.results || []).map(account => String(account.user_id)))];
+    const matches = linkedIds.map(id => membersById.get(id)).filter(Boolean);
     if (matches.length) {
       if (manualName) {
         const selected = findMember(matches, manualName);
         if (!selected) throw new Error("That Roblox account is not a linked clan member for this user.");
         return selected;
       }
-      if (matches.length === 1) return matches[0];
-      throw new Error("This user has multiple linked clan accounts. Select one using the name option.");
+      return matches[0];
     }
-    if (!manualName) throw new Error("No linked Roblox account for this user was found in this clan. Use /link or enter a Roblox username manually.");
+    if (ownDefault) throw new Error("You are not in this server's clan, or none of your linked Roblox accounts belong to it. Use /link if you are a clan member, or use the user or name option to check another member.");
+    if (!manualName) throw new Error("No linked Roblox account for this user was found in this clan. Select another user or enter a Roblox username manually.");
   }
   if (!manualName) throw new Error("Enter a Roblox or Discord username, or select a linked Discord user.");
   const input = String(manualName).trim();
