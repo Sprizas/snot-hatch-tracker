@@ -278,8 +278,8 @@ function errorMessage(reason, navigation = []) {
 function navigation(owner, uid, page) {
   const id = (action, p) => `${PREFIX}${owner}:${uid}:${action}:${p}`;
   const pageButton = p => button(LABELS[p], id("page", p), p === page ? 1 : 2, p === page);
-  return [row(PAGES.map(pageButton)),
-    row([button("Refresh", id("refresh", page), 2)])];
+  return [row(PAGES.slice(0, 3).map(pageButton)),
+    row([...PAGES.slice(3).map(pageButton), button("Refresh", id("refresh", page), 2)])];
 }
 function parseButton(interaction) {
   const parts = String(interaction.data?.custom_id || "").split(":");
