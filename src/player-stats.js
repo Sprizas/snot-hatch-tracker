@@ -177,7 +177,7 @@ function buildCombinedCardSvg(model) {
   const height = 190 + Math.ceil(model.metrics.length / 2) * 132 + 118;
   const heading = trim(model.name || 'Discord user', 28);
   const size = Math.min(50, Math.floor(840 / Math.max(1, heading.length * 0.6)));
-  const tiles = model.metrics.map((m,i) => tile(30+(i%2)*434, 190+Math.floor(i/2)*132, 412,120,
+  const tiles = model.metrics.map((m,i) => tile(30+(i%2)*434, 190+Math.floor(i/2)*132, i === model.metrics.length - 1 && model.metrics.length % 2 === 1 ? 846 : 412,120,
     m.label, m.value === null ? '—' : compact(m.value), i<2,m.icon)).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="${height}" viewBox="0 0 900 ${height}">
   <rect width="900" height="${height}" rx="28" fill="${C.bg}"/>
@@ -599,7 +599,8 @@ const COMBINED_METRICS = [
   ["Exclusives hatched", "ExclusiveHatched", "egg"],
   ["Personal Rubies", "TotalRubies", "ruby"],
   ["Fishing catches", "ItemsFished", "more"],
-  ["Breakables", "TotalBreakables", "break"]
+  ["Breakables", "TotalBreakables", "break"],
+  ["VIP chests opened", "VIPChestOpened", "more"]
 ];
 function combinedValue(value) {
   const n = num(value);
@@ -693,7 +694,7 @@ async function showCombinedProfile(interaction, env, state) {
       const s = entry.profile?.player?.stats;
       const label = clean(entry.profile?.player?.name || entry.link.username || "Linked account",40);
       if (!s) return text(`**${start+i+1}. ${label}**\n-# Public profile unavailable — excluded`);
-      return text(`**${start+i+1}. ${label}**\nRAP: ${fmt(s.TotalRAP)} · Eggs: ${fmt(s.TotalEggs)}\nUniques: ${fmt(s.UniqueHatched)} · Exotics: ${fmt(s.ExoticsHatched)}\nMythics: ${fmt(s.MythicsHatched)} · Exclusives: ${fmt(s.ExclusiveHatched)}`);
+      return text(`**${start+i+1}. ${label}**\nRAP: ${fmt(s.TotalRAP)} · Eggs: ${fmt(s.TotalEggs)}\nUniques: ${fmt(s.UniqueHatched)} · Exotics: ${fmt(s.ExoticsHatched)}\nMythics: ${fmt(s.MythicsHatched)} · Exclusives: ${fmt(s.ExclusiveHatched)}\nVIP chests opened: ${fmt(combinedValue(s.VIPChestOpened))}`);
     });
     await editOriginal(interaction,env,message([container([header,text(`Accounts ${start+1}–${Math.min(start+COMBINED_ACCOUNT_PAGE_SIZE,model.total)} of ${model.total}`),divider,...entries,divider,text(combinedNote(model)),...nav]) ]));
     return;
