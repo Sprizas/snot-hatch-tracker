@@ -5,7 +5,7 @@ import boldFont from "@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf";
 
 
 // Card renderer: isolated scope preserves the original implementation.
-const { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng } = (() => {
+const { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng, multisRows } = (() => {
 // Pets Universe player cards: SVG design, avatar loading and PNG rendering.
 // No D1 access.
 
@@ -42,7 +42,7 @@ function icon(key,x,y){return `<g transform="translate(${x} ${y})">${icons[key]|
 // Keep each page short enough to remain readable in Discord's mobile media viewer.
 const GRID_TOP = 374;
 const GRID_STEP = 132;
-const PAGE_LABELS = {overview:'Overview', ranks:'Global rankings', masteries:'Masteries', more:'More statistics'};
+const PAGE_LABELS = {overview:'Overview', ranks:'Global rankings', masteries:'Masteries', multis:'Multis', more:'More statistics'};
 function tile(x,y,w,h,label,value,hero=false,key=null) {
   const v=trim(value,25);
   const labelText=trim(label,hero?22:27);
@@ -86,23 +86,38 @@ function shell(p,clan,page,height,content,avatarUri){
 const MASTERIES=['Hatching','Playtime','Fruits','Fishing','Crafting','Flowers','Potions','Breakables'];
 const RANKS=[['Coins','CoinsInfo','coin'],['Rubies','RubiesInfo','ruby'],['Eggs','EggsInfo','egg'],['Secrets','SecretsInfo','rank'],['Time played','TimeInfo','clock'],['Moon rebirths','MoonRebirthsInfo','rebirth'],['Honey flowers','HoneyFlowersTotalInfo','rank'],['Honey bank raid','HoneyBankRaidTotalInfo','rank'],['Honey fishing','HoneyFishTotalInfo','rank'],['Thanksgiving treats','TgTreatsR2Info','rank'],['Event breakables','TgBreakablesR2Info','break']];
 function grid(rows){return rows.map(([l,v,k],i)=>tile(30+(i%2)*434,GRID_TOP+Math.floor(i/2)*GRID_STEP,412,120,l,v,false,k)).join('');}
+// Share the same labels and formatting between the image and text fallback.
+function multisRows(s) {
+  return [
+    ['Luck',mult(s.LuckMultiplier),'luck'],
+    ['Secret luck',mult(s.SecretLuckMultiplier),'luck'],
+    ['Hatch speed',full(s.HatchSpeed),'egg'],
+    ['Coins',mult(s.CoinsMultiplier),'coin'],
+    ['Gems',mult(s.GemsMultiplier),'gem'],
+    ['Rubies',mult(s.RubiesMultiplier),'ruby'],
+    ['Item luck',percent(s.ItemLuckBonus),'luck'],
+    ['Pet damage',mult(s.PetDamageMultiplier),'break']
+  ];
+}
 function buildPlayerCardSvg(data,page='overview',avatarDataUri=''){
   const p=data?.player;if(!data?.ok||!p||p.private||!p.stats||typeof p.stats!=='object')throw new Error('Public player profile required');const s=p.stats;let a='',height=GRID_TOP+4*GRID_STEP+66;
   if(page==='overview'){
-    a=grid([['Coins',compact(s.TotalCoins),'coin'],['Rubies',compact(s.TotalRubies),'ruby'],['Gems',compact(s.TotalGems),'gem'],['Item luck',percent(s.ItemLuckBonus),'luck'],['Eggs opened',compact(s.TotalEggs),'egg'],['Time played',duration(s.TotalTime),'clock'],['Breakables',compact(s.TotalBreakables),'break'],['Rebirths',full(s.Rebirths),'rebirth']]);
+    a=grid([['Coins',compact(s.TotalCoins),'coin'],['Rubies',compact(s.TotalRubies),'ruby'],['Gems',compact(s.TotalGems),'gem'],['VIP chests opened',full(s.VIPChestOpened),'more'],['Eggs opened',compact(s.TotalEggs),'egg'],['Time played',duration(s.TotalTime),'clock'],['Breakables',compact(s.TotalBreakables),'break'],['Rebirths',full(s.Rebirths),'rebirth']]);
   }else if(page==='masteries'){
     const ms=s._ms||{};const keys=[...new Set([...MASTERIES,...Object.keys(ms)])].filter(k=>n(ms[k])!==null).slice(0,20);
     if(!keys.length){a=text(30,GRID_TOP+40,'No public mastery data available.',32,C.muted);height=GRID_TOP+140;}
     else{a=keys.map((k,i)=>{const level=Math.max(0,Math.floor(n(ms[k])));const y=GRID_TOP+i*70;return text(30,y+29,trim(k),31,C.light,500)+text(875,y+29,level>=150?'MAX':`${level} / 150`,29,C.accent,600,'end')+rect(30,y+43,845,10,C.line,6)+(level>0?rect(30,y+43,Math.min(1,level/150)*845,10,'#b67ce8',6):'');}).join('');height=GRID_TOP+keys.length*70+66;}
   }else if(page==='ranks'){
     const rows=RANKS.filter(([,k])=>p.ranks?.[k]!=null).map(([l,k,ic])=>[l,rank(p.ranks[k]),ic]);if(!rows.length)rows.push(['Rankings','Unavailable','rank']);a=grid(rows);height=GRID_TOP+Math.ceil(rows.length/2)*GRID_STEP+66;
+  }else if(page==='multis'){
+    a=grid(multisRows(s));
   }else if(page==='more'){
-    const rows=[['Fishing catches',compact(s.ItemsFished),'more'],['Fishing luck',mult(s.FishingLuck),'luck'],['Fruits destroyed',compact(s.FruitsDestroyed),'break'],['VIP chests opened',full(s.VIPChestOpened),'more'],['Special upgrades',full(s.SpecialUpgradesOwned),'more'],['Playtime gifts',full(s.PlaytimeGiftsClaimed),'clock'],['Chests destroyed',full(s.ChestsDestroyed),'break'],['Upgrades bought',full(s.UpgradesBought),'more'],['Bosses defeated',full(s.BossesDefeated),'break'],['Mythics hatched',full(s.MythicsHatched),'egg'],['Exotics hatched',full(s.ExoticsHatched),'egg'],['Exclusives hatched',full(s.ExclusiveHatched),'egg']];a=grid(rows);height=GRID_TOP+Math.ceil(rows.length/2)*GRID_STEP+66;
+    const rows=[['Fishing catches',compact(s.ItemsFished),'more'],['Fruits destroyed',compact(s.FruitsDestroyed),'break'],['Special upgrades',full(s.SpecialUpgradesOwned),'more'],['Playtime gifts',full(s.PlaytimeGiftsClaimed),'clock'],['Chests destroyed',full(s.ChestsDestroyed),'break'],['Upgrades bought',full(s.UpgradesBought),'more'],['Bosses defeated',full(s.BossesDefeated),'break'],['Mythics hatched',full(s.MythicsHatched),'egg'],['Exotics hatched',full(s.ExoticsHatched),'egg'],['Exclusives hatched',full(s.ExclusiveHatched),'egg']];a=grid(rows);height=GRID_TOP+Math.ceil(rows.length/2)*GRID_STEP+66;
   }else throw new Error('Unknown graphical profile page');
   return shell(p,data.clan,page,height,a,avatarDataUri);
 }
 
-const PAGES = new Set(["overview", "ranks", "masteries", "more"]);
+const PAGES = new Set(["overview", "ranks", "masteries", "multis", "more"]);
 const MAX_AVATAR_BYTES = 250000;
 let initialization;
 
@@ -214,7 +229,7 @@ async function renderSvgPng(svg) {
     renderer.free();
   }
 }
-  return { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng };
+  return { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg, renderCombinedCardPng, multisRows };
 })();
 
 export { buildPlayerCardSvg, loadPlayerAvatarDataUri, renderPlayerCardPng, buildCombinedCardSvg };
@@ -226,8 +241,8 @@ const V2 = 1 << 15;
 const PURPLE = 0x9B59B6;
 const YELLOW = 0xF1C40F;
 const PREFIX = "playerstats:";
-const PAGES = ["overview", "ranks", "masteries", "more"];
-const LABELS = {overview: "Overview", ranks: "Ranks", masteries: "Masteries", more: "More"};
+const PAGES = ["overview", "ranks", "masteries", "multis", "more"];
+const LABELS = {overview: "Overview", ranks: "Ranks", masteries: "Masteries", multis: "Multis", more: "More"};
 const MASTERIES = ["Hatching", "Playtime", "Fruits", "Fishing", "Crafting", "Flowers", "Potions", "Breakables"];
 const RANKS = [["Coins","CoinsInfo"],["Rubies","RubiesInfo"],["Eggs","EggsInfo"],["Secrets","SecretsInfo"],["Time played","TimeInfo"],["Moon rebirths","MoonRebirthsInfo"],["Honey flowers","HoneyFlowersTotalInfo"],["Honey bank raid","HoneyBankRaidTotalInfo"],["Honey fishing","HoneyFishTotalInfo"],["Thanksgiving treats","TgTreatsR2Info"],["Event breakables","TgBreakablesR2Info"]];
 
@@ -263,8 +278,8 @@ function errorMessage(reason, navigation = []) {
 function navigation(owner, uid, page) {
   const id = (action, p) => `${PREFIX}${owner}:${uid}:${action}:${p}`;
   const pageButton = p => button(LABELS[p], id("page", p), p === page ? 1 : 2, p === page);
-  return [row(PAGES.slice(0, 3).map(pageButton)),
-    row([pageButton("more"), button("Refresh", id("refresh", page), 2)])];
+  return [row(PAGES.map(pageButton)),
+    row([button("Refresh", id("refresh", page), 2)])];
 }
 function parseButton(interaction) {
   const parts = String(interaction.data?.custom_id || "").split(":");
@@ -504,8 +519,9 @@ function fallbackLines(data, page) {
   const p = data.player, s = p.stats;
   if (page === "ranks") return RANKS.map(([label, key]) => [label, num(p.ranks?.[key]) > 0 ? "#" + fmt(p.ranks[key]) : "Unranked / unavailable"]);
   if (page === "masteries") return MASTERIES.map(key => [key, num(s._ms?.[key]) === null ? "Unavailable" : num(s._ms[key]) >= 150 ? "MAX" : fmt(s._ms[key]) + " / 150"]);
-  if (page === "more") return [["Fishing catches",fmt(s.ItemsFished)],["Fishing luck",fmt(s.FishingLuck)],["Fruits destroyed",fmt(s.FruitsDestroyed)],["VIP chests opened",fmt(s.VIPChestOpened)],["Special upgrades",fmt(s.SpecialUpgradesOwned)],["Playtime gifts",fmt(s.PlaytimeGiftsClaimed)],["Chests destroyed",fmt(s.ChestsDestroyed)],["Upgrades bought",fmt(s.UpgradesBought)],["Bosses defeated",fmt(s.BossesDefeated)],["Mythics hatched",fmt(s.MythicsHatched)],["Exotics hatched",fmt(s.ExoticsHatched)],["Exclusives hatched",fmt(s.ExclusiveHatched)]];
-  return [["Total value (RAP)",fmt(s.TotalRAP)],["Uniques hatched",fmt(s.UniqueHatched)],["Eggs opened",fmt(s.TotalEggs)],["Coins",fmt(s.TotalCoins)],["Rubies",fmt(s.TotalRubies)],["Gems",fmt(s.TotalGems)],["Item luck",num(s.ItemLuckBonus) === null ? "Unavailable" : fmt(num(s.ItemLuckBonus)*100)+"%"],["Time played",duration(s.TotalTime)],["Breakables",fmt(s.TotalBreakables)],["Rebirths",fmt(s.Rebirths)]];
+  if (page === "multis") return multisRows(s).map(([label, value]) => [label, value === "—" ? "Unavailable" : value]);
+  if (page === "more") return [["Fishing catches",fmt(s.ItemsFished)],["Fruits destroyed",fmt(s.FruitsDestroyed)],["Special upgrades",fmt(s.SpecialUpgradesOwned)],["Playtime gifts",fmt(s.PlaytimeGiftsClaimed)],["Chests destroyed",fmt(s.ChestsDestroyed)],["Upgrades bought",fmt(s.UpgradesBought)],["Bosses defeated",fmt(s.BossesDefeated)],["Mythics hatched",fmt(s.MythicsHatched)],["Exotics hatched",fmt(s.ExoticsHatched)],["Exclusives hatched",fmt(s.ExclusiveHatched)]];
+  return [["Total value (RAP)",fmt(s.TotalRAP)],["Uniques hatched",fmt(s.UniqueHatched)],["Eggs opened",fmt(s.TotalEggs)],["Coins",fmt(s.TotalCoins)],["Rubies",fmt(s.TotalRubies)],["Gems",fmt(s.TotalGems)],["VIP chests opened",fmt(s.VIPChestOpened)],["Time played",duration(s.TotalTime)],["Breakables",fmt(s.TotalBreakables)],["Rebirths",fmt(s.Rebirths)]];
 }
 function profileDescription(data, page) {
   return `${data.player.display || data.player.name}: ${LABELS[page]}. ` + fallbackLines(data, page).map(([l,v]) => `${l}: ${v}`).join("; ");
