@@ -17,7 +17,9 @@ import {
   PLAYER_STATS_COMMAND,
   COMBINED_STATS_COMMAND,
   isPlayerStatsInteraction,
-  handlePlayerStatsInteraction
+  handlePlayerStatsInteraction,
+  isSmartNameInteraction,
+  handleSmartNameAutocomplete
 } from "./player-stats.js";
 
 // Consolidated hatch collector. Keep its original private module scope.
@@ -465,143 +467,120 @@ return { runHatchCollector };
 const DISCORD_API = "https://discord.com/api/v10";
 
 const HATCH_COMMANDS = [
-  {
-    name: "setup",
-    description: "Configure the hatch notification channel for this server",
-    default_member_permissions: "8",
-    options: [{
-      type: 7,
-      name: "channel",
-      description: "Channel where hatch notifications should be sent",
-      required: true,
-      channel_types: [0, 5]
-    }]
-  },
-  {
-    name: "link",
-    description: "Subscribe one or more Roblox accounts in this server",
-    options: [{
-      type: 3,
-      name: "accounts",
-      description: "Roblox username(s), comma-separated (e.g. Main, Alt1, Alt2)",
-      required: true,
-      max_length: 500
-    }]
-  },
-  {
-    name: "unlink",
-    description: "Unsubscribe a Roblox account from this server",
-    options: [{
-      type: 3,
-      name: "username",
-      description: "Roblox username to unsubscribe",
-      required: true
-    }]
-  },
-  {
-    name: "my-accounts",
-    description: "Show your Roblox subscriptions in this server"
-  },
-  {
-    name: "allow-alts",
-    description: "Allow a Discord user to subscribe multiple Roblox accounts in this server",
-    default_member_permissions: "8",
-    options: [{
-      type: 6,
-      name: "user",
-      description: "Discord user who can subscribe multiple accounts",
-      required: true
-    }]
-  },
-  {
-    name: "disallow-alts",
-    description: "Disable multiple Roblox accounts for a Discord user in this server",
-    default_member_permissions: "8",
-    options: [{
-      type: 6,
-      name: "user",
-      description: "Discord user to restrict to one account",
-      required: true
-    }]
-  },
-  {
-    name: "hatches",
-    description: "Show the 3 most recent hatches of a Roblox player or Discord user",
-    options: [
-      {
+    {
+      name: "setup",
+      description: "Configure the hatch notification channel for this server",
+      default_member_permissions: "8",
+      options: [{
+        type: 7,
+        name: "channel",
+        description: "Channel where hatch notifications should be sent",
+        required: true,
+        channel_types: [0, 5]
+      }]
+    },
+    {
+      name: "link",
+      description: "Subscribe one or more Roblox accounts in this server",
+      options: [{
         type: 3,
-        name: "name",
-        description: "Roblox username",
-        required: false
-      },
-      {
+        name: "accounts",
+        description: "Roblox username(s), comma-separated (e.g. Main, Alt1, Alt2)",
+        required: true,
+        max_length: 500
+      }]
+    },
+    {
+      name: "unlink",
+      description: "Unsubscribe a Roblox account from this server",
+      options: [{
+        type: 3,
+        name: "username",
+        description: "Your subscribed Roblox account; search by Roblox or Discord name",
+        required: true,
+        autocomplete: true,
+        max_length: 100
+      }]
+    },
+    {
+      name: "my-accounts",
+      description: "Show your Roblox subscriptions in this server"
+    },
+    {
+      name: "allow-alts",
+      description: "Allow a Discord user to subscribe multiple Roblox accounts in this server",
+      default_member_permissions: "8",
+      options: [{
         type: 6,
         name: "user",
-        description: "Discord user with subscriptions in this server",
-        required: false
-      }
-    ]
-  },
-  {
-    name: "test-hatch",
-    description: "Send a sample hatch notification (administrators only)",
-    default_member_permissions: "8"
-  },
-  {
-    name: "toggle-ping",
-    description: "Toggle whether hatch notifications ping you in this server"
-  },
-  {
-    name: "rarest-pull",
-    description: "Show the rarest recorded pulls for a selected Roblox account",
-    options: [
-      {
-        type: 6,
-        name: "user",
-        description: "Discord user who owns the Roblox account",
+        description: "Discord user who can subscribe multiple accounts",
         required: true
-      },
-      {
-        type: 3,
-        name: "account",
-        description: "Roblox account linked to the selected Discord user",
-        required: true,
-        autocomplete: true
-      },
-      {
-        type: 4,
-        name: "amount",
-        description: "Number of rarest pulls to show (1–20)",
-        required: true,
-        min_value: 1,
-        max_value: 20
-      }
-    ]
-  },
-  {
-    name: "rare-leaderboard",
-    description: "Rank players by their rarest recorded hatch"
-  },
-  {
-    name: "hatch-stats",
-    description: "Show hatch statistics for a Roblox account linked to a Discord user",
-    options: [
-      {
+      }]
+    },
+    {
+      name: "disallow-alts",
+      description: "Disable multiple Roblox accounts for a Discord user in this server",
+      default_member_permissions: "8",
+      options: [{
         type: 6,
         name: "user",
-        description: "Discord user who owns the Roblox account",
+        description: "Discord user to restrict to one account",
         required: true
-      },
-      {
-        type: 3,
-        name: "account",
-        description: "Roblox account linked to the selected Discord user",
-        required: true,
-        autocomplete: true
-      }
-    ]
-  }
-];
+      }]
+    },
+    {
+      name: "hatches",
+      description: "Show the 3 most recent hatches of a Roblox player or Discord user",
+      options: [
+        {
+          type: 3,
+          name: "name",
+          description: "Roblox or Discord username; select an account",
+          required: false,
+          autocomplete: true,
+          max_length: 100
+        },
+        {
+          type: 6,
+          name: "user",
+          description: "Discord user with subscriptions in this server",
+          required: false
+        }
+      ]
+    },
+    {
+      name: "test-hatch",
+      description: "Send a sample hatch notification (administrators only)",
+      default_member_permissions: "8"
+    },
+    {
+      name: "toggle-ping",
+      description: "Toggle whether hatch notifications ping you in this server"
+    },
+    {
+      name: "rarest-pull",
+      description: "Show rarest recorded pulls for one or all Roblox accounts linked to a Discord user",
+      options: [
+        {type: 4, name: "amount", description: "Number of rarest pulls to show (1–20)", required: true, min_value: 1, max_value: 20},
+        {type: 3, name: "name", description: "Roblox or Discord username; choose one or All accounts", required: false, autocomplete: true, max_length: 100},
+        {type: 6, name: "user", description: "Optional Discord user for account selection", required: false},
+        {type: 3, name: "account", description: "Legacy account selector; requires user", required: false, autocomplete: true}
+      ]
+    },
+    {
+      name: "rare-leaderboard",
+      description: "Rank players by their rarest recorded hatch"
+    },
+    {
+      name: "hatch-stats",
+      description: "Show recorded hatch statistics for one or all accounts linked to a Discord user",
+      options: [
+        {type: 3, name: "name", description: "Roblox or Discord username; choose one or All accounts", required: false, autocomplete: true, max_length: 100},
+        {type: 6, name: "user", description: "Optional Discord user for account selection", required: false},
+        {type: 3, name: "account", description: "Legacy account selector; requires user", required: false, autocomplete: true}
+      ]
+    }
+  ];
 
 // Public help and status commands. Status is a read-only snapshot of recorded
 // tracking activity, not an external health probe or a guarantee of uptime.
@@ -617,13 +596,13 @@ const COMMAND_GUIDE = Object.freeze({
   "botstatus": ["Show recent tracking activity, notification queue and clan status", "Check recent account checks, failures, queued notifications and this server’s clan tracking. Refresh to update; not a live uptime or API probe."],
   "settings": ["Manage your server-specific hatch preferences and administrator settings", "Privately manage Secret/Exclusive notifications and pings for your linked accounts here. Administrators also get server channel and report controls."],
   "link": ["Subscribe a Roblox username to future hatch notifications in this server", "Subscribe Roblox usernames to future hatch notifications in this server. Requires `/setup`; multiple accounts need alt permission. Separate usernames with commas."],
-  "unlink": ["Remove a Roblox account from your hatch subscriptions in this server", "Stop your subscription for a Roblox username here. Other servers and recorded hatch history are unaffected."],
+  "unlink": ["Remove one of your subscribed Roblox accounts from this server", "Search and select one of your own subscribed accounts using username. Other servers and recorded hatch history are unaffected."],
   "my-accounts": ["Privately list your subscribed accounts and alt permission in this server", "Privately list your Roblox subscriptions in this server and whether you can link additional accounts."],
   "toggle-ping": ["Turn your hatch notification pings on or off in this server", "Toggle your own Discord mentions here. This does not turn off hatch messages or tracking; use `/settings` for notification filters."],
-  "hatches": ["Show up to 3 recorded hatches by Roblox name or a subscribed Discord user", "View up to 3 latest recorded hatches with Details buttons. Use a Roblox username or a Discord user subscribed in this server; not a live or complete game history."],
-  "rarest-pull": ["Show up to 20 rarest recorded pulls from one or all linked Roblox accounts", "Choose a Discord user, one linked account or All accounts, and an amount (1–20). Browse their recorded pulls ranked together by tracker rarity rules, 5 per page. Combined results identify the hatching account."],
+  "hatches": ["Show up to 3 recorded hatches by Roblox or Discord username", "View up to 3 latest recorded hatches with Details buttons. Enter a Roblox username or type a Discord username and select a linked account. Not a complete game history."],
+  "rarest-pull": ["Show up to 20 rarest recorded pulls from one or all linked Roblox accounts", "Set an amount (1–20), then search the name field for a linked Roblox account or Discord username. Select one account or All accounts. Results follow tracker rarity rules, 5 per page; combined results identify the hatching account."],
   "rare-leaderboard": ["Rank recorded Roblox accounts by their best hatch using tracker rarity rules", "Browse the bot-wide leaderboard, one best recorded hatch per Roblox account, 10 players per page. Not a global in-game leaderboard."],
-  "hatch-stats": ["Show recorded hatch stats for one or all linked Roblox accounts", "Choose a Discord user and one linked account or All accounts. Shows combined or individual recorded rarity counts, best recorded hatch and up to 5 recent hatches, not lifetime game totals."],
+  "hatch-stats": ["Show recorded hatch stats for one or all linked Roblox accounts", "Search the name field by Roblox or Discord username, then select one linked account or All accounts. Shows recorded rarity counts, best recorded hatch and up to 5 recent hatches; not lifetime game totals."],
   "rank": ["Show a member’s points rank during an active war in the configured clan server", "Show a member’s position by recorded Clan War points in the configured clan."],
   "hourly": ["Show a clan member’s recorded Clan War points gained over the last hour", "Show a member’s recorded points gain over the last hour of the active war, when enough history exists."],
   "stats": ["Show a clan member’s current war points, rank and hourly/daily gains", "Show recorded current-war points, clan rank, hourly and daily gains for a member."],
@@ -633,7 +612,7 @@ const COMMAND_GUIDE = Object.freeze({
   "rubiesstats": ["Show configured clan Ruby total, global/season ranks, member count and gains", "Show the configured clan’s recorded Ruby total, global and season ranks, member count, hourly, daily and today’s net changes."],
   "rubiesdonations": ["Rank clan members by net Ruby contribution increases since Vilnius midnight", "Rank clan members by today’s net changes in contribution totals. These are not verified individual donation transactions."],
   "daily": ["Show a clan member’s net Ruby contribution change since Vilnius midnight", "Show today’s net change in a member’s recorded clan Ruby contributions, not a transaction history."],
-  "playerstats": ["View public Pets Universe player stats, ranks, masteries and personal Rubies", "View a public profile by exact Roblox username or linked Discord user. Includes personal Rubies, game statistics, rankings and masteries. No clan setup required."],
+  "playerstats": ["View public player stats, ranks, masteries and personal Rubies", "Enter an exact Roblox username or type a Discord username and select a linked account in name. Includes public personal Rubies, game statistics, rankings and masteries. No clan setup required."],
   "combinedstats": ["Combine public player statistics for up to 20 linked Roblox accounts", "Sum RAP, eggs, personal Rubies, hatch counts and other additive public profile statistics across up to 20 linked accounts. Defaults to your accounts; choose a Discord user to view theirs. Private or unavailable profiles are excluded. Secrets use recorded bot history, not lifetime totals; uniques are summed, not distinct pet types. No clan setup required."],
   "setup": ["Set the hatch notification channel for this Discord server", "Set the hatch notification channel for this server. Required before members subscribe with `/link`; does not configure a clan."],
   "allow-alts": ["Allow a Discord user to link multiple Roblox accounts in this server", "Grant a member permission to subscribe multiple Roblox accounts in this server."],
@@ -647,31 +626,33 @@ const COMMAND_GUIDE = Object.freeze({
 });
 const OPTION_GUIDE = Object.freeze({
   "link accounts": "Roblox usernames separated by commas; multiple accounts require alt permission",
-  "unlink username": "Roblox username subscribed by you in this server",
+  "unlink username": "Search your own subscribed Roblox accounts by Roblox or Discord name",
   "allow-alts user": "Discord member to grant alt-linking permission in this server",
   "disallow-alts user": "Discord member to revoke alt-linking permission from",
-  "hatches name": "Roblox username with recorded hatches (choose name OR user)",
-  "hatches user": "Discord user subscribed in this server (choose user OR name)",
-  "rarest-pull user": "Discord user with a linked Roblox account",
-  "rarest-pull account": "Choose one linked Roblox username or All accounts",
+  "hatches name": "Roblox or Discord username; select an account",
+  "hatches user": "Optional Discord user; use name to select a linked account",
+  "rarest-pull name": "Roblox or Discord username; choose one linked account or All accounts",
+  "rarest-pull user": "Optional Discord user; use name or account to select a linked account",
+  "rarest-pull account": "Alternative account picker; select user first",
   "rarest-pull amount": "Number of recorded ranked pulls to show (1–20)",
-  "hatch-stats user": "Discord user with a linked Roblox account",
-  "hatch-stats account": "Choose one linked Roblox username or All accounts",
-  "playerstats name": "Exact Roblox username of a public Pets Universe profile",
-  "playerstats user": "Discord user with a linked Roblox account; add name to select an alt",
+  "hatch-stats name": "Roblox or Discord username; choose one linked account or All accounts",
+  "hatch-stats user": "Optional Discord user; use name or account to select a linked account",
+  "hatch-stats account": "Alternative account picker; select user first",
+  "playerstats name": "Roblox or Discord username; choose an account or enter an exact Roblox name",
+  "playerstats user": "Optional linked Discord user; use name to select an alt",
   "combinedstats user": "Discord user with linked Roblox accounts; leave blank to view your own",
   "cw setup clan": "Pets Universe clan ID or website URL for this clan’s Discord server",
   "cw setup channel": "Channel for automatic hourly Clan War reports",
   "rank user": "Discord user with an account in the configured clan",
-  "rank name": "Roblox username or display name in the configured clan; select an alt if needed",
+  "rank name": "Roblox or Discord username; select a member of the configured clan",
   "hourly user": "Discord user with an account in the configured clan",
-  "hourly name": "Roblox username or display name in the configured clan; select an alt if needed",
+  "hourly name": "Roblox or Discord username; select a member of the configured clan",
   "stats user": "Discord user with an account in the configured clan",
-  "stats name": "Roblox username or display name in the configured clan; select an alt if needed",
+  "stats name": "Roblox or Discord username; select a member of the configured clan",
   "rubies user": "Discord user with an account in the configured clan",
-  "rubies name": "Roblox username or display name in the configured clan; select an alt if needed",
+  "rubies name": "Roblox or Discord username; select a member of the configured clan",
   "daily user": "Discord user with an account in the configured clan",
-  "daily name": "Roblox username or display name in the configured clan; select an alt if needed"
+  "daily name": "Roblox or Discord username; select a member of the configured clan"
 });
 function reviewedCommand(command, path = command.name) {
   const description = COMMAND_GUIDE[path]?.[0] || OPTION_GUIDE[path] || command.description;
@@ -683,11 +664,11 @@ function helpDescription(path, fallback) {
   return COMMAND_GUIDE[path]?.[1] || fallback;
 }
 const HELP_REQUIREMENTS = Object.freeze({
-  home: "**Setup requirements**\nHatch notifications: an administrator runs `/setup`, then players use `/link`.\n**Clan Wars and Rubies:** your clan must be linked to its own Discord server by an administrator using `/cw setup`. Use these commands in the clan’s configured Discord server. Linking your Roblox account alone is not enough.\n`/playerstats` and `/combinedstats` show public personal game stats without clan setup.",
-  hatch: "**No clan setup required.** Subscriptions need `/setup` first. History commands use records saved by this bot, not every hatch in the game. Only Secret and Exclusive notifications are supported.",
-  cw: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone does not configure a clan. Points commands work during active wars once valid collection data is available. For individual commands, select a linked Discord user or enter a name in the configured clan.",
-  rubies: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone is not enough. These commands use clan Ruby totals and member contributions, not personal balances. They work between wars. Individual commands need a member of the configured clan. Gains require historical data; today starts at 00:00 Europe/Vilnius. Use `/playerstats` for personal Rubies.",
-  players: "**No clan setup required.** Enter an exact Roblox username without linking, or choose a linked Discord user. Private profiles cannot be viewed. For `/playerstats`, enter the desired username if the user has several linked accounts. Use `/combinedstats` to sum public statistics across their linked accounts instead.",
+  home: "**Setup requirements**\nHatch notifications: an administrator runs `/setup`, then players use `/link`.\n**Clan Wars and Rubies:** your clan must be linked to its own Discord server by an administrator using `/cw setup`. Use these commands in the clan’s configured Discord server. Linking your Roblox account alone is not enough.\n`/playerstats` and `/combinedstats` show public personal game stats without clan setup.\n**Account search:** type a Roblox or Discord username in `name` and pick an account. Use @ before a Discord username to distinguish it from a Roblox name. Suggestions depend on linked accounts and Discord member search availability.",
+  hatch: "**No clan setup required.** Subscriptions need `/setup` first. History commands use records saved by this bot, not every hatch in the game. Only Secret and Exclusive notifications are supported.\nFor `/hatches`, `/rarest-pull` and `/hatch-stats`, search `name` by Roblox or Discord username. The latter two also support All accounts; the optional user/account pickers remain available.",
+  cw: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone does not configure a clan. Points commands work during active wars once valid collection data is available. For individual commands, type a Roblox or Discord username in `name` and select a member of the configured clan.",
+  rubies: "**Clan setup required.** An administrator must link your clan to its Discord server using `/cw setup`. Use these commands in that configured clan Discord server. `/link` alone is not enough. These commands use clan Ruby totals and member contributions, not personal balances. They work between wars. For individual commands, search `name` by Roblox or Discord username and select a member of the configured clan. Gains require historical data; today starts at 00:00 Europe/Vilnius. Use `/playerstats` for personal Rubies.",
+  players: "**No clan setup required.** For `/playerstats`, enter an exact Roblox username without linking, or type a Discord username in `name` and choose one linked account. Private profiles cannot be viewed. Use `/combinedstats` to sum public statistics across their linked accounts instead.",
   admin: "**Administrators only.** `/setup` configures hatch notifications. Run `/cw setup` in the clan’s Discord server to link its Pets Universe clan for Clan Wars and Rubies. Personal preferences are available to everyone through `/settings`."
 });
 const HELP_PAGES = {
@@ -1119,11 +1100,12 @@ async function routeDiscord(request, env, ctx) {
     interaction?.type === 2 &&
     (command === "cw" || CW_STATS_COMMAND_NAMES.has(command));
   const isPlayerCommand = isPlayerStatsInteraction(interaction);
+  const isSmartName = isSmartNameInteraction(interaction);
   const isHatchDetails = isHatchDetailsInteraction(interaction);
   const isCWDetails = isCWDetailsInteraction(interaction);
   const isUtility = isUtilityInteraction(interaction);
 
-  if (!isCWCommand && !isPlayerCommand && !isHatchDetails && !isCWDetails && !isUtility) {
+  if (!isCWCommand && !isPlayerCommand && !isHatchDetails && !isCWDetails && !isUtility && !isSmartName) {
     return hatchTracker.fetch(request, env, ctx);
   }
 
@@ -1131,6 +1113,10 @@ async function routeDiscord(request, env, ctx) {
     return new Response("Invalid request signature.", {
       status: 401
     });
+  }
+
+  if (isSmartName) {
+    return handleSmartNameAutocomplete(interaction, env);
   }
 
   if (isUtility) {
