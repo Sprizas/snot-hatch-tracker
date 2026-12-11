@@ -483,8 +483,9 @@ async function resolveTarget(interaction, env) {
   const options = interaction.data?.options || [];
   const name = String(options.find(o => o.name === "name")?.value || "").trim();
   const selected = String(options.find(o => o.name === "user")?.value || "");
-  if (!selected) {
-    if (!name) throw new PublicError("Enter a Roblox username or select a linked Discord user.");
+  const target = selected || (!name ? userId(interaction) : "");
+  if (!target && !name) throw new PublicError("Unable to identify your Discord account.");
+  if (!target) {
     let resolved;
     try { resolved = await resolveSmartAccountName(interaction,env,name); }
     catch (error) {
@@ -494,17 +495,20 @@ async function resolveTarget(interaction, env) {
     }
     return resolved.userId || lookupName(resolved.username);
   }
-  if (!validId(selected) || !env.DB) throw new PublicError("Linked account lookup is unavailable. Use the name option instead.");
+  if (!validId(target) || !env.DB) throw new PublicError("Linked account lookup is unavailable. Use the name option instead.");
   // Read only. Use existing global link records, as the other stats commands do.
-  const result = await env.DB.prepare("SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC").bind(selected).all();
+  const result = await env.DB.prepare("SELECT user_id, username FROM discord_links WHERE discord_id = ? ORDER BY linked_at ASC, user_id ASC").bind(target).all();
   const links = [...new Map((result.results || []).filter(r => validId(r.user_id)).map(r => [String(r.user_id), r])).values()];
-  if (!links.length) throw new PublicError("That Discord user has no linked account. Use the name option instead.");
+  if (!links.length) {
+    throw new PublicError(target === userId(interaction)
+      ? "You haven't linked a Roblox account yet. Use /link to link your account or specify a Roblox username using the name option."
+      : "That Discord user has no linked Roblox account. Use the name option instead.");
+  }
   if (name) {
     const match = links.find(r => String(r.username).toLowerCase() === name.toLowerCase());
     if (!match) throw new PublicError("That username is not linked to the selected Discord user.");
     return String(match.user_id);
   }
-  if (links.length > 1) throw new PublicError("That user has multiple linked Roblox accounts. Add the name option to select one.");
   return String(links[0].user_id);
 }
 async function getProfile(uid, signal) {
