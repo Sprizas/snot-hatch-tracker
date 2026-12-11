@@ -1,3 +1,4 @@
+import { isSmartNameInteraction, handleSmartNameAutocomplete, resolveSmartAccountName } from "./player-stats.js";
 import { UI_COLORS, uiEscape, uiTextBlocks, uiThumbnail, uiDivider, uiButton, uiRow, uiContainer, uiMessage, uiCard } from "./discord-ui.js";
 
 const CLAN_ID = "c1iikx0cgf14";
@@ -247,6 +248,7 @@ async function handleDiscordInteraction(request, env, ctx) {
 
   // Discord autocomplete interactions.
   if (interaction.type === 4) {
+    if (isSmartNameInteraction(interaction)) return handleSmartNameAutocomplete(interaction, env);
     const command = interaction.data?.name;
 
     if (command === "rarest-pull" || command === "hatch-stats") {
@@ -1182,7 +1184,7 @@ async function handleLinkCommand(interaction, env, ctx) {
 }
 
 async function handleUnlinkCommand(interaction, env) {
-  const username = String(
+  let username = String(
     interaction.data?.options?.find(option => option.name === "username")?.value || ""
   ).trim();
 
@@ -1198,6 +1200,8 @@ async function handleUnlinkCommand(interaction, env) {
   }
 
   try {
+    // Smart suggestions are scoped to this caller; the DELETE below still checks ownership.
+    username = (await resolveSmartAccountName(interaction, env, username)).username;
     const account = await env.DB.prepare(`
       SELECT user_id, username
       FROM hatch_guild_subscriptions
@@ -1429,13 +1433,11 @@ async function handleHatchesCommand(interaction, env) {
 
       title = "Latest Hatches — Subscribed accounts";
     } else {
-      if (username.length > 40) {
-        return discordReply("Please enter a valid Roblox username.");
-      }
-
-      // Prefer an unambiguous exact name already recorded in the tracker.
-      // Do not use this shortcut for /link or account ownership checks.
-      const account = await resolveRecordedHatchAccount(env, username);
+      const resolved = await resolveSmartAccountName(interaction, env, username);
+      // Exact linked IDs avoid unnecessary Roblox API calls. Unlinked names still use the existing resolver.
+      const account = resolved.userId
+        ? {user_id: resolved.userId, username: resolved.username}
+        : await resolveRecordedHatchAccount(env, resolved.username);
 
       if (!account) {
         return discordReply(`Couldn't find the Roblox account **${username}**.`);
@@ -1503,6 +1505,23 @@ async function selectHatchAccounts(env, targetDiscordId, selectedUsername) {
   const title = combined ? `All accounts (${byId.size})` : [...byId.values()][0];
   return {combined, byId, ids: JSON.stringify([...byId.keys()]), title,
     choice: combined ? ALL_HATCH_ACCOUNTS : title};
+}
+async function resolveHatchSelectionOptions(interaction, env) {
+  const options = interaction.data?.options || [];
+  const value = key => String(options.find(o => o.name === key)?.value || "").trim();
+  const user = value("user"), account = value("account"), name = value("name");
+  if (!name) {
+    if (!user || !account) throw new Error("Enter a Roblox or Discord username in name, or select a Discord user and linked account.");
+    return {targetDiscordId: user, selectedUsername: account};
+  }
+  if (account) throw new Error("Use name or account, not both.");
+  const resolved = await resolveSmartAccountName(interaction, env, name);
+  const targetDiscordId = resolved.discordId || user;
+  if (!/^[1-9]\d{0,19}$/.test(String(targetDiscordId || ""))) {
+    throw new Error("No linked Roblox account matches that name. Choose a linked account from the suggestions.");
+  }
+  if (user && targetDiscordId !== user) throw new Error("That account is not linked to the selected Discord user.");
+  return {targetDiscordId, selectedUsername: resolved.username};
 }
 function hatchAccountName(selection, hatch) {
   return selection.byId.get(String(hatch.user_id)) || hatch.username || "Unknown account";
@@ -1643,33 +1662,12 @@ function sortHatchesByRarity(hatches) {
 }
 
 async function handleRarestPullCommand(interaction, env, requestedPage = 0) {
-  const options = interaction.data?.options || [];
-
-  const targetDiscordId = String(
-    options.find(option => option.name === "user")?.value || ""
-  );
-
-  const selectedUsername = String(
-    options.find(option => option.name === "account")?.value || ""
-  ).trim();
-
-  const amount = Number(
-    options.find(option => option.name === "amount")?.value
-  );
-
-  if (!targetDiscordId) {
-    return discordReply("Select a Discord user.");
-  }
-
-  if (!selectedUsername) {
-    return discordReply("Select one of that user's linked Roblox accounts.");
-  }
-
+  const amount = Number(interaction.data?.options?.find(option => option.name === "amount")?.value);
   if (!Number.isInteger(amount) || amount < 1 || amount > 20) {
     return discordReply("Choose an amount between 1 and 20.");
   }
-
   try {
+    const {targetDiscordId, selectedUsername} = await resolveHatchSelectionOptions(interaction, env);
     const selection = await selectHatchAccounts(env, targetDiscordId, selectedUsername);
     if (!selection) {
       return discordReply(isAllHatchAccounts(selectedUsername)
@@ -1829,23 +1827,8 @@ async function handleRareLeaderboardCommand(interaction, env, requestedPage = 0)
 }
 
 async function handleHatchStatsCommand(interaction, env) {
-  const options = interaction.data?.options || [];
-  const targetDiscordId = String(
-    options.find(option => option.name === "user")?.value || ""
-  );
-  const selectedUsername = String(
-    options.find(option => option.name === "account")?.value || ""
-  ).trim();
-
-  if (!targetDiscordId) {
-    return discordReply("Select a Discord user.");
-  }
-
-  if (!selectedUsername) {
-    return discordReply("Select one of that Discord user's linked Roblox accounts.");
-  }
-
   try {
+    const {targetDiscordId, selectedUsername} = await resolveHatchSelectionOptions(interaction, env);
     const selection = await selectHatchAccounts(env, targetDiscordId, selectedUsername);
     if (!selection) {
       return discordReply(isAllHatchAccounts(selectedUsername)
@@ -2193,8 +2176,10 @@ async function registerDiscordCommands(request, env) {
       options: [{
         type: 3,
         name: "username",
-        description: "Roblox username to unsubscribe",
-        required: true
+        description: "Your subscribed Roblox account; search by Roblox or Discord name",
+        required: true,
+        autocomplete: true,
+        max_length: 100
       }]
     },
     {
@@ -2230,8 +2215,10 @@ async function registerDiscordCommands(request, env) {
         {
           type: 3,
           name: "name",
-          description: "Roblox username",
-          required: false
+          description: "Roblox or Discord username; select an account",
+          required: false,
+          autocomplete: true,
+          max_length: 100
         },
         {
           type: 6,
@@ -2254,27 +2241,10 @@ async function registerDiscordCommands(request, env) {
       name: "rarest-pull",
       description: "Show rarest recorded pulls for one or all Roblox accounts linked to a Discord user",
       options: [
-        {
-          type: 6,
-          name: "user",
-          description: "Discord user who owns the Roblox account",
-          required: true
-        },
-        {
-          type: 3,
-          name: "account",
-          description: "Choose a linked Roblox account or All accounts",
-          required: true,
-          autocomplete: true
-        },
-        {
-          type: 4,
-          name: "amount",
-          description: "Number of rarest pulls to show (1–20)",
-          required: true,
-          min_value: 1,
-          max_value: 20
-        }
+        {type: 4, name: "amount", description: "Number of rarest pulls to show (1–20)", required: true, min_value: 1, max_value: 20},
+        {type: 3, name: "name", description: "Roblox or Discord username; choose one or All accounts", required: false, autocomplete: true, max_length: 100},
+        {type: 6, name: "user", description: "Optional Discord user for account selection", required: false},
+        {type: 3, name: "account", description: "Legacy account selector; requires user", required: false, autocomplete: true}
       ]
     },
     {
@@ -2285,19 +2255,9 @@ async function registerDiscordCommands(request, env) {
       name: "hatch-stats",
       description: "Show recorded hatch statistics for one or all accounts linked to a Discord user",
       options: [
-        {
-          type: 6,
-          name: "user",
-          description: "Discord user who owns the Roblox account",
-          required: true
-        },
-        {
-          type: 3,
-          name: "account",
-          description: "Choose a linked Roblox account or All accounts",
-          required: true,
-          autocomplete: true
-        }
+        {type: 3, name: "name", description: "Roblox or Discord username; choose one or All accounts", required: false, autocomplete: true, max_length: 100},
+        {type: 6, name: "user", description: "Optional Discord user for account selection", required: false},
+        {type: 3, name: "account", description: "Legacy account selector; requires user", required: false, autocomplete: true}
       ]
     }
   ];
