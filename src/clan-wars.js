@@ -3,6 +3,8 @@
 // Database schema, command definitions and cron behavior unchanged.
 import { UI_COLORS, uiCard, uiReply, uiText, uiTextBlocks, uiDivider, uiButton, uiRow, uiContainer, uiMessage } from "./discord-ui.js";
 
+import { resolveSmartAccountName } from "./player-stats.js";
+
 // Keep the full result, with a separate compact footer. No database changes.
 const ARCHIVE_NOTE = "Historical gains may use archived observations up to 10 minutes before the requested baseline.";
 const CW_DETAILS_PREFIX = "cwdetails:";
@@ -1102,7 +1104,7 @@ const POINTS_COMMANDS = new Set(["rank", "hourly", "stats", "hourlyrank"]);
 
 const MEMBER_OPTIONS = [
   { name: "user", description: "Select a linked Discord user", type: 6, required: false },
-  { name: "name", description: "Roblox username or display name", type: 3, required: false, max_length: 100 }
+  { name: "name", description: "Roblox or Discord username; select a clan member", type: 3, required: false, max_length: 100, autocomplete: true }
 ];
 
 const CW_STATS_COMMANDS = [
@@ -1379,9 +1381,18 @@ async function resolveMember(env, interaction, members) {
     }
     if (!manualName) throw new Error("No linked Roblox account for this user was found in this clan. Use /link or enter a Roblox username manually.");
   }
-  if (!manualName) throw new Error("Select a Discord user or enter a Roblox username.");
-  const member = findMember(members, manualName);
-  if (!member) throw new Error(`Could not find ${safeName(manualName)} in this server's clan.`);
+  if (!manualName) throw new Error("Enter a Roblox or Discord username, or select a linked Discord user.");
+  const input = String(manualName).trim();
+  // Preserve direct Roblox username and display-name lookups. A leading @
+  // explicitly requests Discord-name lookup, even when a Roblox name collides.
+  const direct = input.startsWith("@") ? null : findMember(members, input);
+  if (direct) return direct;
+  const resolved = await resolveSmartAccountName(interaction, env, input);
+  // Never let a Discord-name lookup escape this guild's current clan roster.
+  const member = resolved.userId
+    ? members.find(m => String(m.user_id) === String(resolved.userId))
+    : findMember(members, resolved.username);
+  if (!member) throw new Error(`Could not find ${safeName(input)} in this server's clan.`);
   return member;
 }
 
