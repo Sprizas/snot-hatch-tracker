@@ -236,7 +236,7 @@ export const PLAYER_STATS_COMMAND = {
   description: "View a public Pets Universe player profile",
   dm_permission: false,
   options: [
-    {type: 3, name: "name", description: "Roblox username", required: false, max_length: 40},
+    {type: 3, name: "name", description: "Roblox or Discord username; select a linked account", required: false, max_length: 100, autocomplete: true},
     {type: 6, name: "user", description: "Discord user with a linked Roblox account", required: false}
   ]
 };
@@ -297,13 +297,187 @@ async function lookupName(name) {
   if (!match || !validId(match.uid)) throw new PublicError("Player not found or their statistics are private.");
   return String(match.uid);
 }
+// Shared smart account lookup. No persistent cache, new tables or game API
+// requests while typing. The Discord search is limited to the invoking guild.
+const SMART_CLAN_COMMANDS = new Set(["rank", "hourly", "stats", "rubies", "daily"]);
+const SMART_ALL_COMMANDS = new Set(["rarest-pull", "hatch-stats"]);
+const SMART_NAME_COMMANDS = new Set(["playerstats", "hatches", "rarest-pull", "hatch-stats", "unlink", ...SMART_CLAN_COMMANDS]);
+const SMART_NAME_PATTERN = /^[A-Za-z0-9_]{2,40}$/;
+const SMART_ALL_PREFIX = "~all:";
+const smartLower = value => String(value ?? "").trim().toLowerCase();
+function smartOption(interaction, name) { return interaction.data?.options?.find(o => o.name === name); }
+function smartSearchText(value) { return String(value ?? "").trim().replace(/^@/, "").slice(0, 100); }
+function smartRows(result) { return (result?.results || []).filter(r => validId(r.user_id) && String(r.username || "").trim()); }
+function smartOwner(interaction) { return String(smartOption(interaction,"user")?.value || ""); }
+function smartMemberLabel(member) { return String(member?.user?.username || member?.nick || member?.user?.global_name || "Discord user"); }
+function smartMemberNames(member) { return [member?.user?.username, member?.nick, member?.user?.global_name].map(smartLower).filter(Boolean); }
+async function smartDiscordMembers(interaction, env, query, exact = false) {
+  const guild = String(interaction.guild_id || "");
+  if (!env.DISCORD_BOT_TOKEN || !validId(guild) || query.length < 2) return [];
+  try {
+    const url = new URL(`${DISCORD}/guilds/${guild}/members/search`);
+    url.searchParams.set("query",query); url.searchParams.set("limit","25");
+    const response = await fetch(url,{headers:{Authorization:`Bot ${env.DISCORD_BOT_TOKEN}`},signal:AbortSignal.timeout(exact ? 1500 : 900)});
+    if (!response.ok) return [];
+    const body = await response.json();
+    if (!Array.isArray(body)) return [];
+    return body.filter(m=>validId(m?.user?.id) && !m.user.bot && (!exact || smartMemberNames(m).includes(smartLower(query))));
+  } catch { return []; }
+}
+async function smartScopeRows(interaction,env,query,discordIds,exact = false) {
+  if (!env.DB) return [];
+  const command = String(interaction.data?.name || "");
+  const guild = String(interaction.guild_id || "");
+  const owner = smartOwner(interaction);
+  const q = smartLower(query);
+  const ids = JSON.stringify(discordIds.filter(validId));
+  const filter = exact ? "LOWER(username) = ?" : "INSTR(LOWER(username), ?) > 0";
+  if (command === "unlink") {
+    if (!validId(guild) || !validId(userId(interaction))) return [];
+    const result = await env.DB.prepare(`SELECT user_id, username, discord_id FROM hatch_guild_subscriptions
+      WHERE guild_id = ? AND discord_id = ? AND (${filter} OR discord_id IN (SELECT value FROM json_each(?)))
+      ORDER BY username COLLATE NOCASE LIMIT 100`).bind(guild,userId(interaction),q,ids).all();
+    return smartRows(result);
+  }
+  if (SMART_CLAN_COMMANDS.has(command)) {
+    if (!validId(guild)) return [];
+    const result = await env.DB.prepare(`WITH current_clan AS (
+        SELECT s.clan_id, s.payload_json, c.last_success_at AS captured_at FROM cw_guild_settings g
+        JOIN cw_collection_state c ON c.clan_id=g.clan_id
+        JOIN cw_clan_snapshots s ON s.id=(SELECT id FROM cw_clan_snapshots
+          WHERE clan_id=g.clan_id AND captured_at<=c.last_success_at ORDER BY captured_at DESC,id DESC LIMIT 1)
+        WHERE g.guild_id=? LIMIT 1
+      ), eligible AS (
+        SELECT m.user_id,m.username,m.display_name,l.discord_id FROM current_clan c
+        JOIN json_each(c.payload_json,'$.member_ids') j
+        JOIN cw_member_snapshots m ON m.id=(SELECT id FROM cw_member_snapshots WHERE clan_id=c.clan_id
+          AND user_id=CAST(j.value AS TEXT) AND captured_at<=c.captured_at ORDER BY captured_at DESC,id DESC LIMIT 1)
+        LEFT JOIN discord_links l ON l.user_id=m.user_id
+      ) SELECT * FROM eligible WHERE (?='' OR discord_id=?) AND
+        (${filter} OR ${exact ? "LOWER(display_name) = ?" : "INSTR(LOWER(display_name), ?) > 0"} OR discord_id IN (SELECT value FROM json_each(?)))
+        ORDER BY username COLLATE NOCASE LIMIT 100`).bind(guild,owner,owner,q,q,ids).all();
+    return smartRows(result);
+  }
+  const result = await env.DB.prepare(`SELECT user_id,username,discord_id FROM discord_links
+    WHERE (?='' OR discord_id=?) AND (${filter} OR discord_id IN (SELECT value FROM json_each(?)))
+    ORDER BY username COLLATE NOCASE LIMIT 100`).bind(owner,owner,q,ids).all();
+  return smartRows(result);
+}
+function smartDistinct(rows) {
+  return [...new Map(rows.map(r=>[String(r.user_id),r])).values()];
+}
+function smartChoiceLabel(value) { return Array.from(String(value).replace(/[\u0000-\u001f]/g," ")).slice(0,100).join(""); }
+export function isSmartNameInteraction(interaction) {
+  return interaction?.type === 4 && SMART_NAME_COMMANDS.has(interaction.data?.name) &&
+    ["name","username"].includes(interaction.data?.options?.find(o=>o.focused)?.name);
+}
+export async function smartAccountChoices(interaction,env) {
+  const command = String(interaction.data?.name || "");
+  const focused = interaction.data?.options?.find(o=>o.focused);
+  const raw = String(focused?.value || "").trim();
+  const query = smartSearchText(raw), q = smartLower(query);
+  const owner = smartOwner(interaction);
+  if (!SMART_NAME_COMMANDS.has(command) || !focused || !["name","username"].includes(focused.name)) return [];
+  if (!query && !owner && command!=="unlink") return [];
+  // Avoid suggesting other users' accounts for destructive commands.
+  const members = owner || !query ? [] : await smartDiscordMembers(interaction,env,query);
+  const matchingOwners = new Map(members.map(m=>[String(m.user.id),smartMemberLabel(m)]));
+  if (owner && validId(owner)) matchingOwners.set(owner,"");
+  const rows = smartDistinct(await smartScopeRows(interaction,env,query,[...matchingOwners.keys()]));
+  rows.sort((a,b)=>{
+    const score=r=>smartLower(r.username)===q?0:matchingOwners.has(String(r.discord_id))?1:smartLower(r.username).startsWith(q)?2:3;
+    return score(a)-score(b)||String(a.username).localeCompare(String(b.username));
+  });
+  const choices=[], seen=new Set();
+  const add=(name,value)=>{ if(choices.length<25 && value.length<=100 && !seen.has(value.toLowerCase())){ seen.add(value.toLowerCase()); choices.push({name:smartChoiceLabel(name),value}); } };
+  // All accounts is offered only for the two commands which support aggregation.
+  if (SMART_ALL_COMMANDS.has(command)) {
+    for (const [id,label] of matchingOwners) {
+      if (rows.some(r=>String(r.discord_id)===id)) add(label?`All accounts — @${label}`:"All accounts",SMART_ALL_PREFIX+id);
+      if (choices.length>=5) break;
+    }
+  }
+  for(const r of rows){
+    const username=String(r.username), label=matchingOwners.get(String(r.discord_id));
+    if (SMART_NAME_PATTERN.test(username)) add(label?`${username} — @${label}`:username,username);
+  }
+  // An unlinked exact Roblox name can still be submitted normally. No game API
+  // call is made for every partial string; the command verifies it on execution.
+  if (!owner && ["playerstats","hatches"].includes(command) && SMART_NAME_PATTERN.test(raw)) {
+    if(choices.length===25 && !seen.has(raw.toLowerCase())) choices.pop();
+    if (!seen.has(raw.toLowerCase())) add(`Search Roblox: ${raw}`,`~roblox:${raw}`);
+  }
+  return choices.slice(0,25);
+}
+export async function handleSmartNameAutocomplete(interaction,env) {
+  try {
+    // Autocomplete cannot be deferred. Return safely before Discord's deadline.
+    let timer;
+    try {
+      const choices = await Promise.race([smartAccountChoices(interaction,env),new Promise(resolve=>{timer=setTimeout(()=>resolve([]),2200);})]);
+      return Response.json({type:8,data:{choices}});
+    } finally {clearTimeout(timer);}
+  } catch(error) {
+    console.error("Smart account autocomplete failed:",String(error?.message||error));
+    return Response.json({type:8,data:{choices:[]}});
+  }
+}
+// Resolve exact names at command time, independently of autocomplete. A raw
+// ambiguous Discord name must never silently select an alt. Exact Roblox names
+// win over Discord name collisions; @name explicitly requests Discord search.
+export async function resolveSmartAccountName(interaction,env,value) {
+  const raw=String(value||"").trim(),query=smartSearchText(raw),owner=smartOwner(interaction);
+  const command=String(interaction.data?.name||"");
+  if(!raw) throw new PublicError("Enter a Roblox or Discord username and choose an account.");
+  if(!owner && ["playerstats","hatches"].includes(command) && raw.startsWith("~roblox:")) {
+    const username=raw.slice(8);
+    if(!SMART_NAME_PATTERN.test(username)) throw new PublicError("Enter an exact Roblox username.");
+    return {username};
+  }
+  if(SMART_ALL_COMMANDS.has(command)&&raw.startsWith(SMART_ALL_PREFIX)) {
+    const id=raw.slice(SMART_ALL_PREFIX.length);
+    if(!validId(id)||(owner&&owner!==id)) throw new PublicError("Select All accounts for the intended Discord user.");
+    const rows=smartDistinct(await smartScopeRows(interaction,env,"",[id],true));
+    if(!rows.some(r=>String(r.discord_id)===id)) throw new PublicError("That Discord user has no linked accounts.");
+    return {all:true,discordId:id,username:"~all"};
+  }
+  if(!raw.startsWith("@")){
+    const direct=smartDistinct(await smartScopeRows(interaction,env,raw,[],true));
+    const exact=direct.filter(r=>smartLower(r.username)===smartLower(raw));
+    const matches=exact.length?exact:direct;
+    if(matches.length===1)return {username:String(matches[0].username),userId:String(matches[0].user_id),discordId:String(matches[0].discord_id||"")};
+    if(matches.length>1)throw new PublicError("Multiple Roblox accounts match. Enter the exact Roblox username or select a suggestion.");
+  }
+  if(!owner){
+    const members=await smartDiscordMembers(interaction,env,query,true);
+    const ids=members.map(m=>String(m.user.id));
+    if(ids.length){
+      const linked=smartDistinct((await smartScopeRows(interaction,env,query,ids,true)).filter(r=>ids.includes(String(r.discord_id))));
+      if(linked.length===1)return {username:String(linked[0].username),userId:String(linked[0].user_id),discordId:String(linked[0].discord_id||"")};
+      if(linked.length>1)throw new PublicError("This Discord name has multiple eligible Roblox accounts. Choose one from the suggestions.");
+    }
+  }
+  // Preserve direct lookup of unlinked players. Other commands enforce their
+  // own existing account and clan eligibility rules at execution.
+  if(SMART_NAME_PATTERN.test(raw))return {username:raw};
+  if(SMART_CLAN_COMMANDS.has(command)&&!raw.startsWith("@"))return {username:raw};
+  throw new PublicError("No eligible linked account found. Enter an exact Roblox username or select a suggestion.");
+}
+
 async function resolveTarget(interaction, env) {
   const options = interaction.data?.options || [];
   const name = String(options.find(o => o.name === "name")?.value || "").trim();
   const selected = String(options.find(o => o.name === "user")?.value || "");
   if (!selected) {
     if (!name) throw new PublicError("Enter a Roblox username or select a linked Discord user.");
-    return lookupName(name);
+    let resolved;
+    try { resolved = await resolveSmartAccountName(interaction,env,name); }
+    catch (error) {
+      if(error instanceof PublicError) throw error;
+      if(!SMART_NAME_PATTERN.test(name)) throw new PublicError("Account search unavailable. Use an exact Roblox username.");
+      return lookupName(name);
+    }
+    return resolved.userId || lookupName(resolved.username);
   }
   if (!validId(selected) || !env.DB) throw new PublicError("Linked account lookup is unavailable. Use the name option instead.");
   // Read only. Use existing global link records, as the other stats commands do.
