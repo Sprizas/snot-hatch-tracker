@@ -994,15 +994,16 @@ function buildDescription(report) {
     `**Hourly gain:** ${formatGain(report.clan_gain)}`,
     `**Season rank:** ${formatNumber(report.season_rank)}`,
     `**Global rank:** ${formatNumber(report.global_rank)}`,
-    `**Members:** ${formatNumber(report.member_count)}`, "", "**Hourly Member Leaderboard**", ""
+    `**Members:** ${formatNumber(report.member_count)}`, "", "**Hourly Member Leaderboard — Top 3**", ""
   ].join("\n");
-  let rankedCount = 0;
-  const lines = report.members.map(member => {
-    const name = safeName(member.display_name);
-    if (member.gain === null) return `• ${name} — ${member.newly_joined ? "New member" : "Insufficient history"}`;
-    return `**${++rankedCount}.** ${name} — ${formatGain(member.gain)}`;
-  });
-  if (!lines.length) lines.push("No member data available.");
+  const lines = report.members
+    .filter(member => member.gain !== null)
+    .slice(0, 3)
+    .map((member, index) => {
+      const name = safeName(member.display_name);
+      return `**${index + 1}.** ${name} — ${formatGain(member.gain)}`;
+    });
+  if (!lines.length) lines.push(report.members.length ? "Collecting history…" : "No member data available.");
   const footer = ["", `**Period:** <t:${report.start_time}:t> – <t:${report.end_time}:t>`,
     `**Updated:** <t:${report.end_time}:R>`, "", report.history_available
       ? "Gains are based on recorded five-minute snapshots from this war."
