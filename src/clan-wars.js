@@ -13,6 +13,7 @@ const CW_DETAIL_NOTES = Object.freeze({
   hourly: "Hourly gain compares the latest recorded points with the last eligible observation at or before one hour earlier. Only the current war counts.",
   stats: "Hourly and daily gains compare the latest recorded points with eligible observations at or before 1 hour and 24 hours earlier. Only the current war counts.",
   hourlyrank: "Members are ranked by recorded hourly points gain in the current war. Members without a usable baseline are shown as Collecting data.",
+  clanhourly: "Top-10 clan member gains compare five-minute observations one hour apart in the same war. Members without a matching baseline are shown as Collecting data.",
   rubies: "Hourly and daily changes use recorded clan-member Rubies totals at or before the 1-hour and 24-hour boundaries. Today starts at midnight in Europe/Vilnius. These are net changes, not verified individual donations.",
   rubiesrank: "Members are ranked by their latest recorded clan-member Rubies totals. This is not a ranking of personal inventory Rubies.",
   rubiesstats: "Hourly and daily changes compare the latest recorded clan Rubies total with observations at or before 1 hour and 24 hours earlier. Today starts at midnight in Europe/Vilnius.",
@@ -119,7 +120,7 @@ function settingsColor(content, subcommand) {
 }
 function statsColor(content, command) {
   if (/^(⚠️|Clan Wars is not configured|Clan data is still being collected|⚔️|Today's Rubies leaderboard requires history|Unknown Clan Wars command)/.test(content)) return UI_COLORS.error;
-  return ["rank", "hourly", "stats", "hourlyrank"].includes(command) ? UI_COLORS.clanWars : UI_COLORS.rubies;
+  return ["rank", "hourly", "stats", "hourlyrank", "clanhourly"].includes(command) ? UI_COLORS.clanWars : UI_COLORS.rubies;
 }
 
 // --- cw-war-state.js ---
@@ -296,7 +297,7 @@ return { parseCWWarBattle, classifyCWWar, refreshCWWarState, readCWWarState };
 })();
 
 // --- cw-collector.js ---
-const { runCWCollector } = ((refreshCWWarState) => {
+const { runCWCollector, readTopTenHourly } = ((refreshCWWarState) => {
 const API_URL = "https://petsuniverse.org/api/public.php";
 const COLLECTION_INTERVAL = 300;
 
@@ -542,6 +543,117 @@ async function saveCollectionError(env, clanId, error) {
   `).bind(clanId, message).run();
 }
 
+// Dedicated points-only rolling snapshots for the current season top ten.
+// This does not register competing clans for automatic reports or rubies tracking.
+async function ensureTopTenTable(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS cw_top10_hourly (
+    war_id TEXT NOT NULL, bucket INTEGER NOT NULL, captured_at INTEGER NOT NULL,
+    roster_json TEXT NOT NULL, PRIMARY KEY (war_id, bucket)
+  )`).run();
+}
+
+function parseTopTen(payload, war) {
+  if (payload?.ok !== true || String(payload?.battle?.id ?? "") !== war.battle_id) {
+    throw new Error("Top-ten leaderboard does not match the active war");
+  }
+  const data = payload.data ?? payload;
+  const rows = [data.clans, payload.clans, data.leaderboard, payload.leaderboard,
+    data.items, data.rows, data.list, payload.list, data.results, data].find(Array.isArray);
+  if (!rows || !rows.length) throw new Error("Unrecognized season leaderboard format");
+  const entries = rows.map((row) => {
+    const clan = row?.clan ?? row;
+    return { id: String(firstValue(clan, ["id", "clan_id", "clanId", "cid", "i"]) ?? ""),
+      tag: String(firstValue(clan, ["tag", "t"]) ?? ""),
+      name: String(firstValue(clan, ["name", "n"]) ?? ""),
+      rank: optionalNumber(firstValue(row, ["rank_season", "season_rank", "rank", "position"]) ??
+        firstValue(clan, ["rank_season", "season_rank", "rank", "position"])) };
+  });
+  // The endpoint is requested with sort=season. Use explicit ranks when present;
+  // otherwise preserve its leaderboard order rather than sorting by global rank.
+  const explicit = entries.some(entry => entry.rank !== null);
+  const top = explicit ? entries.filter(entry => entry.rank >= 1 && entry.rank <= 10)
+    .sort((a,b) => a.rank - b.rank) : entries.slice(0,10).map((entry,i) => ({...entry, rank:i+1}));
+  if (!top.length || top.length !== Math.min(10, entries.length) ||
+      top.some((entry,i) => entry.rank !== i+1 || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id) || !entry.tag) ||
+      new Set(top.map(entry => entry.id)).size !== top.length) {
+    throw new Error("Could not verify the current top-ten clan IDs and ranks");
+  }
+  return top;
+}
+
+async function collectTopTen(env, war) {
+  if (!war?.active) return {status:"paused"};
+  const db = env.DB;
+  await ensureTopTenTable(db);
+  const bucket = Math.floor(unixNow()/COLLECTION_INTERVAL);
+  const existing = await db.prepare(`SELECT bucket FROM cw_top10_hourly WHERE war_id=? AND bucket=?`)
+    .bind(war.battle_id,bucket).first();
+  if (existing) return {status:"already_collected"};
+  const url = new URL(API_URL);
+  url.searchParams.set("r","clans"); url.searchParams.set("sort","season");
+  const response = await fetch(url.toString(), {headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:AbortSignal.timeout(15000)});
+  if (!response.ok) throw new Error(`Top-ten leaderboard HTTP ${response.status}`);
+  const top = parseTopTen(await response.json(), war);
+  // At most five concurrent clan requests, each isolated from other failures.
+  const snapshots = [];
+  for (let i=0;i<top.length;i+=5) {
+    snapshots.push(...await Promise.all(top.slice(i,i+5).map(async entry => {
+      try {
+        const clan = await fetchClan(entry.id);
+        const at = unixNow();
+        if (!pointsContext(clan,war,at).id) throw new Error("Clan observation outside the current war");
+        const rank = optionalNumber(clan.rank_season);
+        if (rank !== null && rank > 10) throw new Error("Clan has moved outside top ten");
+        const members = clan.members.map((member,index) => ({
+          user_id:userIdValue(member),
+          display_name:String(firstValue(member,["d","display_name","displayName","n","username","name"]) ?? `Unknown member ${index+1}`),
+          points:optionalNumber(firstValue(member,["p","points","war_points"]))
+        }));
+        const count = optionalNumber(firstValue(clan,["mc","member_count","memberCount"])) ?? members.length;
+        if (count !== members.length) throw new Error("Incomplete clan roster");
+        const ids = members.filter(m=>m.user_id).map(m=>m.user_id);
+        if (new Set(ids).size !== ids.length) throw new Error("Duplicate clan member IDs");
+        return {...entry,at,points:optionalNumber(clan.points),members};
+      } catch (error) {
+        console.error(`Top-ten clan ${entry.id}: ${String(error?.message ?? error)}`);
+        return {...entry,error:true};
+      }
+    })));
+  }
+  const capturedAt=unixNow();
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO cw_top10_hourly (war_id,bucket,captured_at,roster_json) VALUES (?,?,?,?)`)
+      .bind(war.battle_id,bucket,capturedAt,JSON.stringify(snapshots)),
+    db.prepare(`DELETE FROM cw_top10_hourly WHERE bucket < ?`).bind(bucket-36)
+  ]);
+  return {status:"complete",clans:top.length,successful:snapshots.filter(s=>!s.error).length};
+}
+
+async function readTopTenHourly(env,war,input) {
+  await ensureTopTenTable(env.DB);
+  const latest = await env.DB.prepare(`SELECT * FROM cw_top10_hourly WHERE war_id=? ORDER BY bucket DESC LIMIT 1`)
+    .bind(war.battle_id).first();
+  if (!latest || unixNow()-latest.captured_at>600) return {status:"unavailable"};
+  const top=JSON.parse(latest.roster_json);
+  const query=String(input ?? "").trim().replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  const matches=top.filter(c=>[c.tag,c.name,c.id].some(value=>String(value).toLowerCase()===query));
+  if (matches.length!==1) return {status:matches.length?"ambiguous":"not_top_ten",top};
+  const clan=matches[0];
+  if (clan.error || !Array.isArray(clan.members)) return {status:"clan_unavailable",clan};
+  const baseline=await env.DB.prepare(`SELECT roster_json FROM cw_top10_hourly WHERE war_id=? AND bucket=?`)
+    .bind(war.battle_id,latest.bucket-12).first();
+  const previous=baseline ? JSON.parse(baseline.roster_json).find(c=>c.id===clan.id && !c.error) : null;
+  const validPrevious=previous && Array.isArray(previous.members) && Math.abs(clan.at-previous.at-3600)<=300 ? previous : null;
+  const oldMembers=new Map((validPrevious?.members ?? []).filter(m=>m.user_id).map(m=>[m.user_id,m]));
+  // Membership must be present in both observations; missing values are never zero.
+  const members=clan.members.map(m=>{
+    const old=m.user_id?oldMembers.get(m.user_id):null;
+    return {...m,hourly_points:m.points!==null && old?.points!=null && m.points>=old.points ? m.points-old.points:null};
+  });
+  const gain=clan.points!==null && validPrevious?.points!=null && clan.points>=validPrevious.points ? clan.points-validPrevious.points:null;
+  return {status:"success",clan,members,gain,updated_at:clan.at};
+}
+
 async function runCWCollector(env) {
   if (!env.DB) throw new Error("Missing D1 database binding: DB");
   const currentBucket = Math.floor(unixNow() / COLLECTION_INTERVAL);
@@ -553,7 +665,6 @@ async function runCWCollector(env) {
   `).all();
   const entries = configuredClans.results || [];
   const due = entries.filter(entry => Math.floor(Number(entry.last_rubies_collection_at ?? 0) / COLLECTION_INTERVAL) < currentBucket);
-  if (!due.length) return { status: "complete", configured_clans: entries.length, processed_clans: 0, results: [] };
   let war;
   try { war = await refreshCWWarState(env); }
   catch (error) {
@@ -575,10 +686,13 @@ async function runCWCollector(env) {
       console.error(`CW collection failed for ${clanId}: ${message}`);
     }
   }
-  return { status: "complete", configured_clans: entries.length, processed_clans: results.length, war_phase: war?.phase ?? "unknown", results };
+  let top10;
+  try { top10 = await collectTopTen(env,war); }
+  catch (error) { console.error("CW top-ten collection failed:", String(error?.message ?? error)); top10={status:"error",error:String(error?.message ?? error)}; }
+  return { status: "complete", configured_clans: entries.length, processed_clans: results.length, war_phase: war?.phase ?? "unknown", results, top10 };
 }
 
-return { runCWCollector };
+return { runCWCollector, readTopTenHourly };
 })(refreshCWWarState);
 
 // --- cw-settings.js ---
@@ -994,16 +1108,11 @@ function buildDescription(report) {
     `**Hourly gain:** ${formatGain(report.clan_gain)}`,
     `**Season rank:** ${formatNumber(report.season_rank)}`,
     `**Global rank:** ${formatNumber(report.global_rank)}`,
-    `**Members:** ${formatNumber(report.member_count)}`, "", "**Hourly Member Leaderboard — Top 3**", ""
+    `**Members:** ${formatNumber(report.member_count)}`, "", "**Hourly Member Leaderboard**", ""
   ].join("\n");
-  const lines = report.members
-    .filter(member => member.gain !== null)
-    .slice(0, 3)
-    .map((member, index) => {
-      const name = safeName(member.display_name);
-      return `**${index + 1}.** ${name} — ${formatGain(member.gain)}`;
-    });
-  if (!lines.length) lines.push(report.members.length ? "Collecting history…" : "No member data available.");
+  const lines = report.members.filter(member => member.gain !== null).slice(0,3)
+    .map((member,index) => `**${index+1}.** ${safeName(member.display_name)} — ${formatGain(member.gain)}`);
+  if (!lines.length) lines.push("Collecting history…");
   const footer = ["", `**Period:** <t:${report.start_time}:t> – <t:${report.end_time}:t>`,
     `**Updated:** <t:${report.end_time}:R>`, "", report.history_available
       ? "Gains are based on recorded five-minute snapshots from this war."
@@ -1101,7 +1210,7 @@ const DISCORD_API = "https://discord.com/api/v10";
 const TIME_ZONE = "Europe/Vilnius";
 const LEGACY_CLAN_ID = "c1iikx0cgf14";
 const LEGACY_TOLERANCE_MS = 10 * 60 * 1000;
-const POINTS_COMMANDS = new Set(["rank", "hourly", "stats", "hourlyrank"]);
+const POINTS_COMMANDS = new Set(["rank", "hourly", "stats", "hourlyrank", "clanhourly"]);
 
 const MEMBER_OPTIONS = [
   { name: "user", description: "Select a linked Discord user", type: 6, required: false },
@@ -1113,6 +1222,7 @@ const CW_STATS_COMMANDS = [
   { name: "hourly", description: "Check a clan member's hourly gain", options: MEMBER_OPTIONS },
   { name: "stats", description: "Check a clan member's full CW stats", options: MEMBER_OPTIONS },
   { name: "hourlyrank", description: "Show the hourly Clan Points leaderboard" },
+  { name: "clanhourly", description: "Show hourly points for every member of a top 10 clan", options: [{name:"clan",description:"Clan tag, name or ID",type:3,required:true,max_length:100}] },
   { name: "rubies", description: "Check a member's Rubies balance and gains", options: MEMBER_OPTIONS },
   { name: "rubiesrank", description: "Show the clan's Rubies leaderboard" },
   { name: "rubiesstats", description: "Show the clan's Rubies statistics" },
@@ -1435,6 +1545,19 @@ function leaderboard(heading, members, field, formatter, footer = "") {
 
 async function processStatsCommand(interaction, env) {
   const command = interaction.data.name;
+  if (command === "clanhourly") {
+    const war = await readCWWarState(env);
+    if (!war.active) return warUnavailable(war);
+    const input=interaction.data.options?.find(option=>option.name==="clan")?.value;
+    const result=await readTopTenHourly(env,war,input);
+    if (result.status==="unavailable") return "⚠️ Top 10 clan data is not available yet. Try again after a successful collection.";
+    if (result.status==="clan_unavailable") return "⚠️ This clan's latest member data is unavailable. Try again after the next collection.";
+    if (result.status!=="success") return "⚠️ " + (result.status==="ambiguous"?"Multiple clans match. Use the clan ID.":"That clan is not currently in the tracked top 10.") + "\n\n**Current top 10:**\n" + result.top.map(c=>`**#${c.rank}** — ${safeName(c.tag)}`).join("\n");
+    if (!classifyCWWar(war).active) return warUnavailable(classifyCWWar(war));
+    const clan=result.clan;
+    const footer=`\n\n*Updated <t:${result.updated_at}:R>*\n*War: ${safeName(war.battle_name || war.battle_id)}*`;
+    return leaderboard(`📈 **${safeName(clan.tag)} Hourly Member Leaderboard**\n\n**Season rank:** #${clan.rank}\n**Members:** ${result.members.length}\n**Clan hourly gain:** ${formatGain(result.gain)}`, result.members,"hourly_points",formatGain,footer);
+  }
   const settings = await getCWGuildSettings(env, String(interaction.guild_id));
   if (!settings) return "Clan Wars is not configured in this server. Ask an administrator to run `/cw setup`.";
   // Rubies commands do not depend on war state or the schedule endpoint.
